@@ -61,6 +61,14 @@ export interface Particle extends Vector2 {
   type: 'dust' | 'leaf' | 'spark' | 'fire' | 'hit' | 'defeat' | 'collect' | 'celebration';
 }
 
+export interface CollectibleItem extends Vector2, Size {
+  id: string;
+  type: 'banana' | 'star' | 'coin' | 'heart';
+  value: number;
+  collected: boolean;
+  bobOffset: number;
+}
+
 export interface Camera extends Vector2 {
   zoom: number;
   shake: Vector2;

@@ -1,97 +1,117 @@
 import { GAME_CONFIG } from '../config/gameConfig';
 import { SVG_ASSETS } from './SvgAssets';
+import { PLATFORM_ASSETS } from './PlatformAssets';
+import { BANANA_ANIMATIONS } from '../animation/bananaAnimations';
 
 export class AssetManager {
   private images: Map<string, HTMLImageElement[]> = new Map();
+  private objectUrlsToRevoke: string[] = [];
   private loadingCount: number = 0;
   private totalToLoad: number = 0;
   private isReady: boolean = false;
 
   public async loadAll(): Promise<void> {
+    this.cleanupOldUrls();
+    this.images.clear();
+
+    const bananaAnimationEntries = Object.entries(BANANA_ANIMATIONS).map(([key, anim]) => [`banana_${key}`, anim.frames] as [string, string[]]);
+    const bananaSvgMap: Record<string, string[]> = Object.fromEntries(bananaAnimationEntries);
+
+    const allSvgAssets: Record<string, string[]> = {
+      ...bananaSvgMap,
+      ...SVG_ASSETS,
+      ...PLATFORM_ASSETS
+    };
+    const svgEntries = Object.entries(allSvgAssets);
     const assetEntries = Object.entries(GAME_CONFIG.assets);
-    const svgEntries = Object.entries(SVG_ASSETS);
-    // Adjust total to load: static assets + total number of SVG frames
-    this.totalToLoad = assetEntries.length + svgEntries.reduce((acc, [, frames]) => acc + frames.length, 0);
+
+    this.totalToLoad = svgEntries.reduce((acc, [, frames]) => acc + frames.length, 0) + assetEntries.length;
     this.loadingCount = 0;
     this.isReady = false;
 
-    // Load static background/other images
+    // 1. Load SVG vector assets first (Blob -> ObjectURL -> HTMLImageElement)
+    const svgPromises = svgEntries.map(async ([key, svgStrings]) => {
+      const framePromises = svgStrings.map(async (svgString) => {
+        const img = await this.loadSvgFrame(svgString, key);
+        this.loadingCount++;
+        return img;
+      });
+      const frames = (await Promise.all(framePromises)).filter(img => img !== null) as HTMLImageElement[];
+      if (frames.length > 0) {
+        this.images.set(key, frames);
+      }
+    });
+
+    // 2. Load static background & image assets
     const staticPromises = assetEntries.map(async ([key, src]) => {
       try {
         const img = await this.loadImage(src);
-        const processedImg = await this.processImage(key, img);
-        this.images.set(key, [processedImg]);
         this.loadingCount++;
+        if (!this.images.has(key) || key === 'background') {
+          this.images.set(key, [img]);
+        }
       } catch (error) {
-        console.error(`Failed to load asset: ${key} from ${src}`, error);
+        console.warn(`Failed to load static raster asset: ${key} from ${src}, using fallback`, error);
         this.loadingCount++;
       }
     });
 
-    // Load SVG assets
-    const svgPromises = svgEntries.map(async ([key, svgStrings]) => {
-      const framePromises = svgStrings.map(async (svgString) => {
-        try {
-          const blob = new Blob([svgString], { type: 'image/svg+xml' });
-          const url = URL.createObjectURL(blob);
-          const img = await this.loadImage(url);
-          this.loadingCount++;
-          return img;
-        } catch (error) {
-          console.error(`Failed to load SVG frame for: ${key}`, error);
-          this.loadingCount++;
-          return null;
-        }
-      });
-      const frames = (await Promise.all(framePromises)).filter(img => img !== null) as HTMLImageElement[];
-      this.images.set(key, frames);
-    });
+    await Promise.all([...svgPromises, ...staticPromises]);
 
-    await Promise.all([...staticPromises, ...svgPromises]);
+    // Set fallback key 'banana' to banana_idle frames for backwards compatibility
+    if (this.images.has('banana_idle')) {
+      this.images.set('banana', this.images.get('banana_idle')!);
+    }
+
     this.isReady = true;
+  }
+
+  private async loadSvgFrame(svgString: string, key: string): Promise<HTMLImageElement | null> {
+    try {
+      let processedSvg = svgString.trim();
+      const rootSvgMatch = processedSvg.match(/<svg[^>]*>/i);
+      const rootSvgTag = rootSvgMatch ? rootSvgMatch[0] : '';
+      
+      if (!rootSvgTag.includes('width=')) {
+        const viewBoxMatch = processedSvg.match(/viewBox="0 0 (\d+(?:\.\d+)?) (\d+(?:\.\d+)?)"/i);
+        if (viewBoxMatch) {
+          const width = viewBoxMatch[1];
+          const height = viewBoxMatch[2];
+          processedSvg = processedSvg.replace(/<svg\b/i, `<svg width="${width}" height="${height}"`);
+        }
+      }
+
+      // Method 1: Blob Object URL
+      try {
+        const blob = new Blob([processedSvg], { type: 'image/svg+xml;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        this.objectUrlsToRevoke.push(url);
+        return await this.loadImage(url);
+      } catch (blobErr) {
+        // Method 2: Encoded Data URI
+        const encoded = encodeURIComponent(processedSvg);
+        const dataUrl = `data:image/svg+xml;charset=utf-8,${encoded}`;
+        return await this.loadImage(dataUrl);
+      }
+    } catch (error) {
+      console.error(`Failed to load SVG frame for: ${key}`, error);
+      return null;
+    }
+  }
+
+  private cleanupOldUrls() {
+    for (const url of this.objectUrlsToRevoke) {
+      URL.revokeObjectURL(url);
+    }
+    this.objectUrlsToRevoke = [];
   }
 
   private loadImage(src: string): Promise<HTMLImageElement> {
     return new Promise((resolve, reject) => {
       const img = new Image();
       img.onload = () => resolve(img);
-      img.onerror = reject;
+      img.onerror = (err) => reject(err);
       img.src = src;
-    });
-  }
-
-  private async processImage(key: string, img: HTMLImageElement): Promise<HTMLImageElement> {
-    // Only process character images with potential white backgrounds
-    const characters = ['banana', 'pineapple', 'monkey', 'bat', 'gorilla'];
-    if (!characters.includes(key)) return img;
-
-    return new Promise((resolve) => {
-      const canvas = document.createElement('canvas');
-      canvas.width = img.width;
-      canvas.height = img.height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        resolve(img);
-        return;
-      }
-      ctx.drawImage(img, 0, 0);
-      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      const data = imageData.data;
-      
-      for (let i = 0; i < data.length; i += 4) {
-        const r = data[i];
-        const g = data[i + 1];
-        const b = data[i + 2];
-        // Remove white/near-white pixels
-        if (r > 245 && g > 245 && b > 245) {
-          data[i + 3] = 0;
-        }
-      }
-      
-      ctx.putImageData(imageData, 0, 0);
-      const newImg = new Image();
-      newImg.onload = () => resolve(newImg);
-      newImg.src = canvas.toDataURL();
     });
   }
 
@@ -104,7 +124,7 @@ export class AssetManager {
   }
 
   public getProgress(): number {
-    return this.totalToLoad === 0 ? 1 : this.loadingCount / this.totalToLoad;
+    return this.totalToLoad === 0 ? 1 : Math.min(1, this.loadingCount / this.totalToLoad);
   }
 
   public ready(): boolean {

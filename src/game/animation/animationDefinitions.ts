@@ -1,14 +1,6 @@
-export type AnimationState =
-  | 'idle'
-  | 'run'
-  | 'jump'
-  | 'fall'
-  | 'land'
-  | 'shoot'
-  | 'shootJump'
-  | 'hurt'
-  | 'victory'
-  | 'defeat';
+import { BananaAnimationName, BANANA_ANIMATIONS, SvgAnimationDefinition } from './bananaAnimations';
+
+export type AnimationState = BananaAnimationName | 'defeat';
 
 export interface AnimationConfig {
   frames: number;
@@ -17,15 +9,18 @@ export interface AnimationConfig {
   priority: number;
 }
 
+export { BANANA_ANIMATIONS, type BananaAnimationName, type SvgAnimationDefinition };
+
 export const PLAYER_ANIMATIONS: Record<AnimationState, AnimationConfig> = {
-  idle: { frames: 2, frameDuration: 500, loop: true, priority: 1 },
-  run: { frames: 4, frameDuration: 100, loop: true, priority: 2 },
-  jump: { frames: 1, frameDuration: 100, loop: false, priority: 3 },
-  fall: { frames: 1, frameDuration: 100, loop: false, priority: 3 },
-  land: { frames: 2, frameDuration: 100, loop: false, priority: 4 },
-  shoot: { frames: 2, frameDuration: 100, loop: false, priority: 5 },
-  shootJump: { frames: 1, frameDuration: 100, loop: false, priority: 5 },
-  hurt: { frames: 2, frameDuration: 100, loop: false, priority: 6 },
-  victory: { frames: 2, frameDuration: 300, loop: true, priority: 7 },
+  idle: { frames: BANANA_ANIMATIONS.idle.frames.length, frameDuration: 1000 / BANANA_ANIMATIONS.idle.fps, loop: true, priority: BANANA_ANIMATIONS.idle.priority },
+  run: { frames: BANANA_ANIMATIONS.run.frames.length, frameDuration: 1000 / BANANA_ANIMATIONS.run.fps, loop: true, priority: BANANA_ANIMATIONS.run.priority },
+  jump: { frames: BANANA_ANIMATIONS.jump.frames.length, frameDuration: 1000 / BANANA_ANIMATIONS.jump.fps, loop: false, priority: BANANA_ANIMATIONS.jump.priority },
+  fall: { frames: BANANA_ANIMATIONS.fall.frames.length, frameDuration: 1000 / BANANA_ANIMATIONS.fall.fps, loop: true, priority: BANANA_ANIMATIONS.fall.priority },
+  land: { frames: BANANA_ANIMATIONS.land.frames.length, frameDuration: 1000 / BANANA_ANIMATIONS.land.fps, loop: false, priority: BANANA_ANIMATIONS.land.priority },
+  shoot: { frames: BANANA_ANIMATIONS.shoot.frames.length, frameDuration: 1000 / BANANA_ANIMATIONS.shoot.fps, loop: false, priority: BANANA_ANIMATIONS.shoot.priority },
+  shootJump: { frames: BANANA_ANIMATIONS.shootJump.frames.length, frameDuration: 1000 / BANANA_ANIMATIONS.shootJump.fps, loop: false, priority: BANANA_ANIMATIONS.shootJump.priority },
+  hurt: { frames: BANANA_ANIMATIONS.hurt.frames.length, frameDuration: 1000 / BANANA_ANIMATIONS.hurt.fps, loop: false, priority: BANANA_ANIMATIONS.hurt.priority },
+  victory: { frames: BANANA_ANIMATIONS.victory.frames.length, frameDuration: 1000 / BANANA_ANIMATIONS.victory.fps, loop: true, priority: BANANA_ANIMATIONS.victory.priority },
   defeat: { frames: 1, frameDuration: 100, loop: false, priority: 8 },
 };
+

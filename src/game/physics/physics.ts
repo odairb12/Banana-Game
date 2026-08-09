@@ -1,6 +1,7 @@
 import { Entity, GameStatus, InputAction } from '../types';
 import { GAME_CONFIG } from '../config/gameConfig';
 import { inputManager } from '../input/InputManager';
+import { audioManager } from '../audio/AudioManager';
 
 export class PhysicsSystem {
   private coyoteTimer: number = 0;
@@ -45,20 +46,20 @@ export class PhysicsSystem {
       player.onGround = false;
       this.jumpBufferTimer = 0;
       this.coyoteTimer = 0;
-      // Trigger jump sound here eventually
+      audioManager.playSfx('jump');
     }
 
-    // Variable Jump Height
-    if (!jumpHeld && player.vy < 0) {
-      player.vy *= GAME_CONFIG.player.variableJumpModifier;
+    // Variable Jump Height (smooth dampening when jump key is released early)
+    if (!jumpHeld && player.vy < -4) {
+      player.vy *= 0.85;
     }
 
     // Gravity
-    player.vy += GAME_CONFIG.world.gravity;
+    player.vy += GAME_CONFIG.world.gravity * (dt * 60);
 
     // Position Update
-    player.x += player.vx;
-    player.y += player.vy;
+    player.x += player.vx * (dt * 60);
+    player.y += player.vy * (dt * 60);
 
     // Boundaries
     if (player.x < 0) player.x = 0;
@@ -73,9 +74,9 @@ export class PhysicsSystem {
   }
 
   public updateEntity(entity: Entity, dt: number) {
-    entity.vy += GAME_CONFIG.world.gravity;
-    entity.x += entity.vx;
-    entity.y += entity.vy;
+    entity.vy += GAME_CONFIG.world.gravity * (dt * 60);
+    entity.x += entity.vx * (dt * 60);
+    entity.y += entity.vy * (dt * 60);
 
     if (entity.x < 0) entity.x = 0;
     if (entity.x + entity.width > GAME_CONFIG.world.width) {

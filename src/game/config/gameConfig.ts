@@ -9,13 +9,21 @@ export const GAME_CONFIG = {
   },
   
   player: {
-    width: 120,
-    height: 180,
+    width: 64,
+    height: 110,
+    render: {
+      width: 125,
+      height: 153,
+      anchorX: 0.5,
+      anchorY: 1.0,
+      offsetX: 0,
+      offsetY: 4
+    },
     moveSpeed: 10,
     jumpForce: -17,
     airResistance: 0.98,
-    coyoteTime: 0.12, // seconds
-    jumpBuffer: 0.12, // seconds
+    coyoteTime: 0.15, // seconds for smooth ledge jump responsiveness
+    jumpBuffer: 0.15, // seconds for pre-landing jump buffering
     variableJumpModifier: 0.5,
     maxHp: 3,
     invulnerabilityDuration: 1.0, // seconds

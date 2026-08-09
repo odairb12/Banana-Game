@@ -4,12 +4,17 @@ export class InputManager {
   private keyMap: Map<string, InputAction> = new Map([
     ['ArrowLeft', InputAction.MOVE_LEFT],
     ['a', InputAction.MOVE_LEFT],
+    ['A', InputAction.MOVE_LEFT],
     ['ArrowRight', InputAction.MOVE_RIGHT],
     ['d', InputAction.MOVE_RIGHT],
+    ['D', InputAction.MOVE_RIGHT],
     ['ArrowUp', InputAction.JUMP],
     ['w', InputAction.JUMP],
+    ['W', InputAction.JUMP],
     [' ', InputAction.JUMP],
+    ['Spacebar', InputAction.JUMP],
     ['f', InputAction.FIRE],
+    ['F', InputAction.FIRE],
     ['Shift', InputAction.FIRE],
     ['Enter', InputAction.START],
   ]);

@@ -10,28 +10,48 @@ import { musicManager } from '../audio/MusicManager';
 import { levelManager } from '../levels/LevelManager';
 import { particleSystem } from '../effects/ParticleSystem';
 import { camera } from '../rendering/Camera';
+import { viewport } from '../rendering/Viewport';
 import { GAME_CONFIG } from '../config/gameConfig';
-import { Enemy, Entity, GameStatus, InputAction, Platform, Projectile } from '../types';
+import { Enemy, Entity, GameStatus, InputAction, Platform, Projectile, CollectibleItem } from '../types';
 import { isStomp, resolvePlatformCollision, intersectsAABB } from '../physics/collisions';
+
+import { resolvePlayerAnimation } from '../animation/stateResolver';
 
 export class GameEngine {
   private loop: GameLoop;
   private status: GameStatus = 'idle';
   private score: number = 0;
+  private itemsCollected: number = 0;
   private level: number = 1;
   
   private player: Entity = this.createPlayer();
   private pineapple: Entity = this.createPineapple();
   private enemies: Enemy[] = [];
   private projectiles: Projectile[] = [];
+  private items: CollectibleItem[] = [];
   private platforms: Platform[] = levelManager.getPlatformsForLevel(1);
 
   private lastFireTime: number = 0;
   private invulnerabilityTimer: number = 0;
   private hitStopTimer: number = 0;
+  private wasOnGround: boolean = false;
+  private landingTimer: number = 0;
+  private shootingTimer: number = 0;
+  private hurtTimer: number = 0;
+
+  // Touch Controls & Canvas reference
+  private canvas: HTMLCanvasElement | null = null;
+  public showVirtualControls: boolean = false;
+
+  public virtualButtons = [
+    { action: InputAction.MOVE_LEFT, x: 90, y: 770, radius: 52, label: '◀', isPressed: false, color: '#38bdf8' },
+    { action: InputAction.MOVE_RIGHT, x: 220, y: 770, radius: 52, label: '▶', isPressed: false, color: '#38bdf8' },
+    { action: InputAction.FIRE, x: 1340, y: 770, radius: 46, label: '🔥', isPressed: false, color: '#f97316' },
+    { action: InputAction.JUMP, x: 1470, y: 715, radius: 65, label: '▲', isPressed: false, color: '#10b981' },
+  ];
 
   // React Callbacks
-  private onStateChange?: (state: { score: number; level: number; status: GameStatus; playerHp: number; bossHp?: number; caught: boolean; levelInfo?: any }) => void;
+  private onStateChange?: (state: { score: number; itemsCollected?: number; level: number; status: GameStatus; playerHp: number; bossHp?: number; caught: boolean; levelInfo?: any }) => void;
 
   constructor() {
     this.loop = new GameLoop(
@@ -41,8 +61,10 @@ export class GameEngine {
   }
 
   public async init(canvas: HTMLCanvasElement, onStateChange: any) {
+    this.canvas = canvas;
     this.onStateChange = onStateChange;
     renderer.setContext(canvas);
+    this.setupTouchControls(canvas);
     this.status = 'loading';
     this.notify();
 
@@ -51,6 +73,108 @@ export class GameEngine {
     
     this.status = 'idle';
     this.notify();
+  }
+
+  private setupTouchControls(canvas: HTMLCanvasElement) {
+    this.showVirtualControls =
+      'ontouchstart' in window ||
+      navigator.maxTouchPoints > 0 ||
+      window.innerWidth <= 1024;
+
+    const processTouch = (e: TouchEvent) => {
+      if (!this.canvas) return;
+      this.showVirtualControls = true;
+
+      if (e.cancelable && e.type !== 'touchcancel') {
+        e.preventDefault();
+      }
+
+      const rect = this.canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+
+      const scaleX = viewport.scale || 1;
+      const scaleY = viewport.scale || 1;
+
+      const activeActions = new Set<InputAction>();
+
+      for (let i = 0; i < e.touches.length; i++) {
+        const touch = e.touches[i];
+        const clientX = touch.clientX - rect.left;
+        const clientY = touch.clientY - rect.top;
+
+        const logicalX = (clientX - viewport.offsetX) / scaleX;
+        const logicalY = (clientY - viewport.offsetY) / scaleY;
+
+        this.virtualButtons.forEach((btn) => {
+          const dist = Math.hypot(logicalX - btn.x, logicalY - btn.y);
+          if (dist <= btn.radius + 22) {
+            activeActions.add(btn.action);
+          }
+        });
+      }
+
+      this.virtualButtons.forEach((btn) => {
+        const isPressed = activeActions.has(btn.action);
+        if (btn.isPressed !== isPressed) {
+          btn.isPressed = isPressed;
+          this.setAction(btn.action, isPressed);
+        }
+      });
+    };
+
+    let isMouseDown = false;
+    const processMouse = (e: MouseEvent, isUp = false) => {
+      if (!this.canvas) return;
+      const rect = this.canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+
+      const scaleX = viewport.scale || 1;
+      const scaleY = viewport.scale || 1;
+
+      const clientX = e.clientX - rect.left;
+      const clientY = e.clientY - rect.top;
+
+      const logicalX = (clientX - viewport.offsetX) / scaleX;
+      const logicalY = (clientY - viewport.offsetY) / scaleY;
+
+      const activeActions = new Set<InputAction>();
+
+      if (!isUp && isMouseDown) {
+        this.virtualButtons.forEach((btn) => {
+          const dist = Math.hypot(logicalX - btn.x, logicalY - btn.y);
+          if (dist <= btn.radius + 15) {
+            activeActions.add(btn.action);
+          }
+        });
+      }
+
+      this.virtualButtons.forEach((btn) => {
+        const isPressed = activeActions.has(btn.action);
+        if (btn.isPressed !== isPressed) {
+          btn.isPressed = isPressed;
+          this.setAction(btn.action, isPressed);
+        }
+      });
+    };
+
+    canvas.addEventListener('touchstart', processTouch, { passive: false });
+    canvas.addEventListener('touchmove', processTouch, { passive: false });
+    canvas.addEventListener('touchend', processTouch, { passive: false });
+    canvas.addEventListener('touchcancel', processTouch, { passive: false });
+
+    canvas.addEventListener('mousedown', (e) => {
+      isMouseDown = true;
+      processMouse(e);
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (isMouseDown) processMouse(e);
+    });
+    window.addEventListener('mouseup', (e) => {
+      if (isMouseDown) {
+        isMouseDown = false;
+        processMouse(e, true);
+      }
+    });
   }
 
   public start() {
@@ -77,6 +201,7 @@ export class GameEngine {
 
   private reset() {
     this.score = 0;
+    this.itemsCollected = 0;
     this.player = this.createPlayer();
     this.loadLevel(1);
   }
@@ -95,8 +220,54 @@ export class GameEngine {
     this.platforms = levelManager.getPlatformsForLevel(levelNumber);
     this.enemies = levelManager.getEnemiesForLevel(levelNumber, this.player.x);
     this.projectiles = [];
+    this.spawnLevelItems(levelNumber);
     this.invulnerabilityTimer = 0;
     this.hitStopTimer = 0;
+  }
+
+  private spawnLevelItems(levelNumber: number) {
+    this.items = [];
+    this.platforms.forEach((plat, index) => {
+      // Spawn items on raised platforms
+      if (plat.y >= 820) return;
+      const count = Math.min(5, Math.max(1, Math.floor(plat.width / 110)));
+      const spacing = plat.width / (count + 1);
+
+      for (let i = 1; i <= count; i++) {
+        const x = plat.x + spacing * i - 16;
+        const y = plat.y - 38;
+
+        const rand = Math.random();
+        let type: 'banana' | 'star' | 'coin' | 'heart' = 'banana';
+        let value = 100;
+
+        if (rand < 0.5) {
+          type = 'banana';
+          value = 100;
+        } else if (rand < 0.78) {
+          type = 'coin';
+          value = 50;
+        } else if (rand < 0.92) {
+          type = 'star';
+          value = 250;
+        } else {
+          type = 'heart';
+          value = 50;
+        }
+
+        this.items.push({
+          id: `item-${levelNumber}-${index}-${i}`,
+          x,
+          y,
+          width: 32,
+          height: 32,
+          type,
+          value,
+          collected: false,
+          bobOffset: (index * 0.5 + i * 0.3) % (Math.PI * 2)
+        });
+      }
+    });
   }
 
   private createPlayer(): Entity {
@@ -130,23 +301,35 @@ export class GameEngine {
       return;
     }
 
-    inputManager.update();
-    
     // Update Timers
     if (this.invulnerabilityTimer > 0) this.invulnerabilityTimer -= dt;
     if (this.lastFireTime > 0) this.lastFireTime -= dt;
+    if (this.landingTimer > 0) this.landingTimer -= dt;
+    if (this.shootingTimer > 0) this.shootingTimer -= dt;
+    if (this.hurtTimer > 0) this.hurtTimer -= dt;
 
-    // Player Update
+    const prevOnGround = this.player.onGround;
+
+    // Player Physics Update
     physicsSystem.updatePlayer(this.player, dt);
     
-    // Update Animation State
-    let animState: AnimationState = 'idle';
-    if (!this.player.onGround) {
-      animState = this.player.vy < 0 ? 'jump' : 'fall';
-    } else if (Math.abs(this.player.vx) > 0.1) {
-      animState = 'run';
+    // Landing Detection
+    if (!prevOnGround && this.player.onGround) {
+      this.landingTimer = 0.14;
+      particleSystem.spawn(this.player.x + this.player.width / 2, this.player.y + this.player.height, 'dust', 6);
     }
-    this.player.animationController?.update(animState, dt * 1000);
+    this.wasOnGround = this.player.onGround;
+
+    // Resolve Player Animation State
+    const targetAnim = resolvePlayerAnimation(this.player, {
+      hurt: this.hurtTimer > 0,
+      landing: this.landingTimer > 0,
+      shooting: this.shootingTimer > 0,
+      winning: (this.status as GameStatus) === 'win'
+    });
+
+    this.player.animationController?.play(targetAnim);
+    this.player.animationController?.update(dt * 1000);
 
     // Fireball
     if (inputManager.isPressed(InputAction.FIRE) && this.lastFireTime <= 0) {
@@ -163,12 +346,15 @@ export class GameEngine {
     // Projectiles Update
     this.updateProjectiles(dt);
 
+    // Items Collection Update
+    this.updateItems();
+
     // Collisions
     this.handleCollisions();
 
     // Effects
     particleSystem.update(dt);
-    camera.update(dt);
+    camera.update(dt, this.player.x + this.player.width / 2, this.player.y + this.player.height / 2);
 
     // Win/Lose Checks
     if (this.player.hp! <= 0) {
@@ -178,10 +364,55 @@ export class GameEngine {
       this.loop.stop();
     }
 
+    inputManager.update();
     this.notify();
   }
 
+  private updateItems() {
+    this.items.forEach((item) => {
+      if (!item.collected && intersectsAABB(this.player, item)) {
+        item.collected = true;
+        this.score += item.value;
+        this.itemsCollected += 1;
+        audioManager.playSfx('collect');
+
+        const color =
+          item.type === 'banana'
+            ? '#facc15'
+            : item.type === 'star'
+            ? '#38bdf8'
+            : item.type === 'heart'
+            ? '#ef4444'
+            : '#fbbf24';
+
+        particleSystem.spawn(item.x + item.width / 2, item.y + item.height / 2, 'collect', 15, color);
+
+        if (item.type === 'heart' && this.player.hp! < (this.player.maxHp || 3)) {
+          this.player.hp! += 1;
+        }
+
+        this.notify();
+      }
+    });
+  }
+
+  private dropBonusItem(x: number, y: number) {
+    const isStar = Math.random() < 0.4;
+    this.items.push({
+      id: `drop-${Date.now()}-${Math.random()}`,
+      x: x - 16,
+      y: y - 16,
+      width: 32,
+      height: 32,
+      type: isStar ? 'star' : 'coin',
+      value: isStar ? 250 : 100,
+      collected: false,
+      bobOffset: Math.random() * Math.PI * 2
+    });
+  }
+
   private shoot() {
+    this.shootingTimer = 0.2;
     const vx = this.player.facingRight ? GAME_CONFIG.projectiles.speed : -GAME_CONFIG.projectiles.speed;
     this.projectiles.push({
       x: this.player.facingRight ? this.player.x + this.player.width : this.player.x - GAME_CONFIG.projectiles.width,
@@ -216,9 +447,10 @@ export class GameEngine {
 
     // Collect check
     if (intersectsAABB(pl, p)) {
-      this.score += 100;
+      this.score += 300;
+      this.itemsCollected += 1;
       audioManager.playSfx('collect');
-      particleSystem.spawn(p.x + p.width / 2, p.y + p.height / 2, 'collect', 15, '#fbbf24');
+      particleSystem.spawn(p.x + p.width / 2, p.y + p.height / 2, 'collect', 25, '#fbbf24');
       p.x = Math.random() * (GAME_CONFIG.world.width - 200) + 100;
       p.y = 50;
       p.vx = (Math.random() - 0.5) * 20;
@@ -230,7 +462,7 @@ export class GameEngine {
       if (!e.alive) return;
 
       if (e.type === 'air') {
-        e.x += e.vx;
+        e.x += e.vx * (dt * 60);
         e.y = (e.baseY || e.y) + Math.sin(Date.now() * GAME_CONFIG.enemies.air.floatFrequency) * GAME_CONFIG.enemies.air.floatAmplitude;
       } else {
         physicsSystem.updateEntity(e, dt);
@@ -250,7 +482,7 @@ export class GameEngine {
   private updateProjectiles(dt: number) {
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
-      p.x += p.vx;
+      p.x += p.vx * (dt * 60);
       
       // Spawn trail particles
       if (Math.random() < 0.3) {
@@ -296,6 +528,7 @@ export class GameEngine {
     this.score += 200;
     audioManager.playSfx('defeat');
     particleSystem.spawn(enemy.x + enemy.width / 2, enemy.y + enemy.height / 2, 'defeat', 20);
+    this.dropBonusItem(enemy.x + enemy.width / 2, enemy.y + enemy.height / 2);
     camera.addTrauma(0.4);
     
     if (enemy.type === 'boss') {
@@ -361,6 +594,7 @@ export class GameEngine {
   private damagePlayer() {
     this.player.hp! -= 1;
     this.invulnerabilityTimer = GAME_CONFIG.player.invulnerabilityDuration;
+    this.hurtTimer = 0.35;
     audioManager.playSfx('hit');
     camera.addTrauma(0.6);
     particleSystem.spawn(this.player.x + this.player.width / 2, this.player.y + this.player.height / 2, 'defeat', 10);
@@ -377,7 +611,11 @@ export class GameEngine {
       enemies: this.enemies,
       projectiles: this.projectiles,
       platforms: this.platforms,
-      isInvulnerable: this.invulnerabilityTimer > 0
+      items: this.items,
+      isInvulnerable: this.invulnerabilityTimer > 0,
+      level: this.level,
+      touchButtons: this.virtualButtons,
+      showVirtualControls: this.showVirtualControls
     }, interpolation);
   }
 
@@ -387,6 +625,7 @@ export class GameEngine {
       const levelInfo = levelManager.getLevelInfo(this.level);
       this.onStateChange({
         score: this.score,
+        itemsCollected: this.itemsCollected,
         level: this.level,
         status: this.status,
         playerHp: this.player.hp || 0,
@@ -399,6 +638,10 @@ export class GameEngine {
 
   public setAction(action: InputAction, state: boolean) {
     inputManager.setActionState(action, state);
+    const btn = this.virtualButtons.find((b) => b.action === action);
+    if (btn) {
+      btn.isPressed = state;
+    }
   }
 }
 

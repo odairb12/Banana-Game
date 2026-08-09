@@ -50,14 +50,14 @@ export class ParticleSystem {
         continue;
       }
 
-      p.x += p.vx;
-      p.y += p.vy;
-      p.rotation += p.rotationSpeed;
+      p.x += p.vx * (dt * 60);
+      p.y += p.vy * (dt * 60);
+      p.rotation += p.rotationSpeed * (dt * 60);
       p.alpha = p.life;
       
       // Gravity for some particles
       if (p.type === 'dust' || p.type === 'leaf') {
-        p.vy += 0.1;
+        p.vy += 0.1 * (dt * 60);
       }
     }
   }
