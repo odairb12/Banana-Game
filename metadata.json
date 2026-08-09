@@ -1,0 +1,6 @@
+{
+  "name": "Banana Chase",
+  "description": "A vibrant 2D platformer where a banana chases a pineapple through a lush forest.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
