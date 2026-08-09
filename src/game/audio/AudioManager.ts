@@ -15,19 +15,32 @@ export class AudioManager {
     }
   }
 
+  public resume() {
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume();
+    }
+  }
+
+  public pauseMusic() {
+    this.musicPlaying = false;
+    if (this.schedulerId) {
+      clearTimeout(this.schedulerId);
+      this.schedulerId = null;
+    }
+  }
+
   public startMusic() {
-    if (!this.ctx || this.musicPlaying) return;
+    if (!this.ctx) return;
+    this.resume();
+    if (this.musicPlaying) return;
     this.musicPlaying = true;
     this.nextNoteTime = this.ctx.currentTime;
     this.scheduler();
   }
 
   public stopMusic() {
-    this.musicPlaying = false;
-    if (this.schedulerId) {
-      clearTimeout(this.schedulerId);
-      this.schedulerId = null;
-    }
+    this.pauseMusic();
+    this.musicStep = 0;
   }
 
   private scheduler = () => {

@@ -62,8 +62,8 @@ export const GAME_CONFIG = {
 
   assets: {
     background: '/src/assets/images/forest_background_v2_1786289964852.jpg',
-    banana: '/src/assets/images/banana_v2_1786289975714.jpg',
-    pineapple: '/src/assets/images/pineapple_v2_1786289987662.jpg',
+    banana: '/src/assets/images/banana_character_sprites_1786299780067.jpg',
+    pineapple: '/src/assets/images/pineapple_target_sprite_1786299790175.jpg',
     monkey: '/src/assets/images/monkey_enemy_1786289999940.jpg',
     bat: '/src/assets/images/bat_enemy_1786291319210.jpg',
     gorilla: '/src/assets/images/gorilla_boss_1786291495716.jpg',

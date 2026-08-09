@@ -14,6 +14,7 @@ export default function Game() {
     status: 'idle' as GameStatus,
     playerHp: 3,
     bossHp: undefined as number | undefined,
+    caught: false,
   });
 
   useEffect(() => {
@@ -55,6 +56,7 @@ export default function Game() {
             maxHp={GAME_CONFIG.player.maxHp}
             bossHp={gameState.bossHp}
             bossMaxHp={GAME_CONFIG.enemies.boss.maxHp}
+            caught={gameState.caught}
           />
 
           <GameOverlay 

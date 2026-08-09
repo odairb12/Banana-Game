@@ -18,6 +18,8 @@ export enum InputAction {
   START = 'START'
 }
 
+import { AnimationController } from './animation/AnimationController';
+
 export interface Entity extends Vector2, Size {
   vx: number;
   vy: number;
@@ -25,6 +27,7 @@ export interface Entity extends Vector2, Size {
   onGround: boolean;
   hp?: number;
   maxHp?: number;
+  animationController?: AnimationController;
 }
 
 export interface Enemy extends Entity {

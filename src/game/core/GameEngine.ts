@@ -1,9 +1,12 @@
+import { AnimationController } from '../animation/AnimationController';
+import { AnimationState } from '../animation/animationDefinitions';
 import { GameLoop } from './GameLoop';
 import { inputManager } from '../input/InputManager';
 import { renderer } from '../rendering/Renderer';
 import { physicsSystem } from '../physics/physics';
 import { assetManager } from '../resources/AssetManager';
 import { audioManager } from '../audio/AudioManager';
+import { musicManager } from '../audio/MusicManager';
 import { levelManager } from '../levels/LevelManager';
 import { particleSystem } from '../effects/ParticleSystem';
 import { camera } from '../rendering/Camera';
@@ -21,14 +24,14 @@ export class GameEngine {
   private pineapple: Entity = this.createPineapple();
   private enemies: Enemy[] = [];
   private projectiles: Projectile[] = [];
-  private platforms: Platform[] = levelManager.getPlatforms();
+  private platforms: Platform[] = levelManager.getPlatformsForLevel(1);
 
   private lastFireTime: number = 0;
   private invulnerabilityTimer: number = 0;
   private hitStopTimer: number = 0;
 
   // React Callbacks
-  private onStateChange?: (state: { score: number; level: number; status: GameStatus; playerHp: number; bossHp?: number }) => void;
+  private onStateChange?: (state: { score: number; level: number; status: GameStatus; playerHp: number; bossHp?: number; caught: boolean; levelInfo?: any }) => void;
 
   constructor() {
     this.loop = new GameLoop(
@@ -54,17 +57,43 @@ export class GameEngine {
     if (this.status === 'playing') return;
     this.reset();
     this.status = 'playing';
-    audioManager.startMusic();
+    musicManager.play('A');
+    this.loop.start();
+    this.notify();
+  }
+
+  public startAtLevel(targetLevel: number) {
+    this.score = (targetLevel - 1) * 300;
+    this.loadLevel(targetLevel);
+    this.status = 'playing';
+    if (targetLevel === 10) {
+      musicManager.play('BOSS');
+    } else {
+      musicManager.play('A');
+    }
     this.loop.start();
     this.notify();
   }
 
   private reset() {
     this.score = 0;
-    this.level = 1;
     this.player = this.createPlayer();
+    this.loadLevel(1);
+  }
+
+  public loadLevel(levelNumber: number) {
+    this.level = levelNumber;
+    this.player.x = 100;
+    this.player.y = 600;
+    this.player.vx = 0;
+    this.player.vy = 0;
+    if (!this.player.hp || this.player.hp <= 0) {
+      this.player.hp = GAME_CONFIG.player.maxHp;
+    }
+
     this.pineapple = this.createPineapple();
-    this.enemies = levelManager.getEnemiesForLevel(1, this.player.x);
+    this.platforms = levelManager.getPlatformsForLevel(levelNumber);
+    this.enemies = levelManager.getEnemiesForLevel(levelNumber, this.player.x);
     this.projectiles = [];
     this.invulnerabilityTimer = 0;
     this.hitStopTimer = 0;
@@ -75,7 +104,8 @@ export class GameEngine {
       x: 100, y: 600, 
       width: GAME_CONFIG.player.width, height: GAME_CONFIG.player.height,
       vx: 0, vy: 0, facingRight: true, onGround: false,
-      hp: GAME_CONFIG.player.maxHp, maxHp: GAME_CONFIG.player.maxHp
+      hp: GAME_CONFIG.player.maxHp, maxHp: GAME_CONFIG.player.maxHp,
+      animationController: new AnimationController()
     };
   }
 
@@ -108,6 +138,15 @@ export class GameEngine {
 
     // Player Update
     physicsSystem.updatePlayer(this.player, dt);
+    
+    // Update Animation State
+    let animState: AnimationState = 'idle';
+    if (!this.player.onGround) {
+      animState = this.player.vy < 0 ? 'jump' : 'fall';
+    } else if (Math.abs(this.player.vx) > 0.1) {
+      animState = 'run';
+    }
+    this.player.animationController?.update(animState, dt * 1000);
 
     // Fireball
     if (inputManager.isPressed(InputAction.FIRE) && this.lastFireTime <= 0) {
@@ -134,7 +173,7 @@ export class GameEngine {
     // Win/Lose Checks
     if (this.player.hp! <= 0) {
       this.status = 'gameOver';
-      audioManager.stopMusic();
+      musicManager.stop();
       audioManager.playSfx('gameOver');
       this.loop.stop();
     }
@@ -261,7 +300,7 @@ export class GameEngine {
     
     if (enemy.type === 'boss') {
       this.status = 'win';
-      audioManager.stopMusic();
+      musicManager.stop();
       audioManager.playSfx('victory');
       this.notify();
     } else {
@@ -272,11 +311,24 @@ export class GameEngine {
   private checkLevelProgression() {
     const aliveEnemies = this.enemies.filter(e => e.alive).length;
     if (aliveEnemies === 0) {
-      this.level++;
-      this.enemies = levelManager.getEnemiesForLevel(this.level, this.player.x);
-      audioManager.playSfx('victory');
-      // Particle celebration
-      particleSystem.spawn(GAME_CONFIG.world.width / 2, GAME_CONFIG.world.height / 2, 'celebration', 50);
+      if (this.level >= 10) {
+        this.status = 'win';
+        musicManager.stop();
+        audioManager.playSfx('victory');
+        particleSystem.spawn(GAME_CONFIG.world.width / 2, GAME_CONFIG.world.height / 2, 'celebration', 100);
+        this.notify();
+      } else {
+        const nextLevel = this.level + 1;
+        this.loadLevel(nextLevel);
+        if (nextLevel === 10) {
+          musicManager.transitionTo('BOSS');
+        } else {
+          musicManager.transitionTo('A');
+        }
+        audioManager.playSfx('victory');
+        particleSystem.spawn(GAME_CONFIG.world.width / 2, GAME_CONFIG.world.height / 2, 'celebration', 50);
+        this.notify();
+      }
     }
   }
 
@@ -332,12 +384,15 @@ export class GameEngine {
   private notify() {
     if (this.onStateChange) {
       const boss = this.enemies.find(e => e.type === 'boss' && e.alive);
+      const levelInfo = levelManager.getLevelInfo(this.level);
       this.onStateChange({
         score: this.score,
         level: this.level,
         status: this.status,
         playerHp: this.player.hp || 0,
-        bossHp: boss?.hp
+        bossHp: boss?.hp,
+        caught: this.pineapple.y === 50,
+        levelInfo
       });
     }
   }

@@ -3,6 +3,7 @@ import { camera } from './Camera';
 import { particleSystem } from '../effects/ParticleSystem';
 import { GAME_CONFIG } from '../config/gameConfig';
 import { Enemy, Entity, Platform, Projectile } from '../types';
+import { levelManager } from '../levels/LevelManager';
 
 export class Renderer {
   private ctx: CanvasRenderingContext2D | null = null;
@@ -41,23 +42,20 @@ export class Renderer {
       projectiles: Projectile[];
       platforms: Platform[];
       isInvulnerable: boolean;
+      level?: number;
     },
     interpolation: number
   ) {
     if (!this.ctx) return;
     const ctx = this.ctx;
 
+    const currentLevel = state.level || 1;
+
     // 1. Clear & Background
     ctx.clearRect(0, 0, GAME_CONFIG.world.width, GAME_CONFIG.world.height);
-    const bg = assetManager.getImage('background');
-    if (bg) {
-      ctx.drawImage(bg, 0, 0, GAME_CONFIG.world.width, GAME_CONFIG.world.height);
-      ctx.fillStyle = 'rgba(6, 78, 59, 0.4)'; // Jungle tint
-      ctx.fillRect(0, 0, GAME_CONFIG.world.width, GAME_CONFIG.world.height);
-    } else {
-      ctx.fillStyle = '#064e3b';
-      ctx.fillRect(0, 0, GAME_CONFIG.world.width, GAME_CONFIG.world.height);
-    }
+    
+    // Draw Multi-layered Background with level theme
+    this.drawBackground(ctx, currentLevel);
 
     camera.apply(ctx);
 
@@ -65,7 +63,7 @@ export class Renderer {
     this.drawShadows(ctx, state);
 
     // 3. Platforms
-    this.drawPlatforms(ctx, state.platforms);
+    this.drawPlatforms(ctx, state.platforms, currentLevel);
 
     // 4. Pineapple
     this.drawPineapple(ctx, state.pineapple);
@@ -85,6 +83,61 @@ export class Renderer {
     particleSystem.draw(ctx);
 
     camera.restore(ctx);
+
+    // 9. Post-processing (Vignette & Light Shafts)
+    this.drawAtmosphere(ctx);
+  }
+
+  private drawBackground(ctx: CanvasRenderingContext2D, level: number) {
+    const info = levelManager.getLevelInfo(level);
+    const bg = assetManager.getImage('background');
+    if (bg) {
+      ctx.drawImage(bg, 0, 0, GAME_CONFIG.world.width, GAME_CONFIG.world.height);
+    } else {
+      const grad = ctx.createLinearGradient(0, 0, 0, GAME_CONFIG.world.height);
+      grad.addColorStop(0, info.bgGradient[0]);
+      grad.addColorStop(1, info.bgGradient[1]);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, GAME_CONFIG.world.width, GAME_CONFIG.world.height);
+    }
+
+    // Level-based Ambient Tint Overlay
+    ctx.fillStyle = info.bgGradient[0] + '33'; // 20% opacity tint
+    ctx.fillRect(0, 0, GAME_CONFIG.world.width, GAME_CONFIG.world.height);
+  }
+
+  private drawAtmosphere(ctx: CanvasRenderingContext2D) {
+    // 1. Light Shafts (God Rays)
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    const time = Date.now() * 0.001;
+    for (let i = 0; i < 5; i++) {
+      const x = (GAME_CONFIG.world.width * 0.2) + (i * 300) + Math.sin(time + i) * 50;
+      const width = 150 + Math.sin(time * 0.5 + i) * 50;
+      
+      const grad = ctx.createLinearGradient(x, 0, x + 200, GAME_CONFIG.world.height);
+      grad.addColorStop(0, 'rgba(253, 230, 138, 0.2)');
+      grad.addColorStop(1, 'rgba(253, 230, 138, 0)');
+      
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x + width, 0);
+      ctx.lineTo(x + width - 300, GAME_CONFIG.world.height);
+      ctx.lineTo(x - 300, GAME_CONFIG.world.height);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 2. Vignette
+    const vignette = ctx.createRadialGradient(
+      GAME_CONFIG.world.width / 2, GAME_CONFIG.world.height / 2, 0,
+      GAME_CONFIG.world.width / 2, GAME_CONFIG.world.height / 2, GAME_CONFIG.world.width * 0.8
+    );
+    vignette.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    vignette.addColorStop(1, 'rgba(0, 20, 10, 0.6)');
+    ctx.fillStyle = vignette;
+    ctx.fillRect(0, 0, GAME_CONFIG.world.width, GAME_CONFIG.world.height);
   }
 
   private drawShadows(ctx: CanvasRenderingContext2D, state: any) {
@@ -118,41 +171,66 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawPlatforms(ctx: CanvasRenderingContext2D, platforms: Platform[]) {
-    const platImg = assetManager.getImage('platform');
-    platforms.forEach((plat, i) => {
+  private drawPlatforms(ctx: CanvasRenderingContext2D, platforms: Platform[], level: number = 1) {
+    const info = levelManager.getLevelInfo(level);
+    const platImages = assetManager.getImages('platform');
+    const platImg = platImages ? platImages[0] : undefined;
+    platforms.forEach((plat) => {
       if (platImg) {
         ctx.drawImage(platImg, plat.x, plat.y, plat.width, plat.height);
-        ctx.fillStyle = i === 0 ? '#34d399' : '#10b981';
-        ctx.fillRect(plat.x, plat.y, plat.width, i === 0 ? 8 : 4);
+        // Level Accent Top Border
+        ctx.fillStyle = info.accentColor;
+        ctx.fillRect(plat.x, plat.y, plat.width, 4);
       } else {
-        ctx.fillStyle = i === 0 ? '#065f46' : '#78350f';
+        ctx.fillStyle = '#78350f';
         ctx.fillRect(plat.x, plat.y, plat.width, plat.height);
+        ctx.fillStyle = info.accentColor;
+        ctx.fillRect(plat.x, plat.y, plat.width, 6);
       }
     });
   }
 
   private drawPlayer(ctx: CanvasRenderingContext2D, player: Entity) {
-    const img = assetManager.getImage('banana');
+    const images = assetManager.getImages('banana');
+    const frameIndex = player.animationController?.getFrameIndex() || 0;
+    const img = images ? images[frameIndex] : undefined;
     ctx.save();
     
-    // Procedural Animation (Run Bob)
     let offsetY = 0;
     let rotation = 0;
     let scaleX = 1;
     let scaleY = 1;
 
     if (!player.onGround) {
-      // Jump/Fall stretch
-      scaleY = player.vy < 0 ? 1.1 : 1.05;
-      scaleX = 0.95;
-    } else if (Math.abs(player.vx) > 0.1) {
-      // Run bob
-      offsetY = Math.sin(Date.now() * 0.015) * 5;
-      rotation = Math.sin(Date.now() * 0.015) * 0.05;
+      // Jump/Fall squash and stretch
+      if (player.vy < 0) {
+        // Jumping up: stretch vertical
+        scaleY = 1.15;
+        scaleX = 0.85;
+        rotation = player.vx * 0.02;
+      } else {
+        // Falling down: stretch slightly
+        scaleY = 1.05;
+        scaleX = 0.95;
+        rotation = player.vx * 0.01;
+      }
+    } else if (Math.abs(player.vx) > 0.5) {
+      // Running: bob and tilt
+      const runCycle = Date.now() * 0.015;
+      offsetY = Math.abs(Math.sin(runCycle)) * -10;
+      rotation = Math.sin(runCycle) * 0.1;
+      // Lean into the run
+      rotation += (player.vx > 0 ? 0.05 : -0.05);
+      // Small squash on impact of the bob
+      if (offsetY > -2) {
+        scaleY = 0.9;
+        scaleX = 1.1;
+      }
     } else {
       // Idle breathing
-      scaleY = 1 + Math.sin(Date.now() * 0.003) * 0.02;
+      const idleCycle = Date.now() * 0.003;
+      scaleY = 1 + Math.sin(idleCycle) * 0.03;
+      scaleX = 1 - Math.sin(idleCycle) * 0.03;
     }
 
     ctx.translate(player.x + player.width / 2, player.y + player.height + offsetY);
@@ -163,7 +241,7 @@ export class Renderer {
     if (img) {
       ctx.drawImage(img, -player.width / 2, -player.height, player.width, player.height);
     } else {
-      ctx.fillStyle = 'yellow';
+      ctx.fillStyle = '#fbce07';
       ctx.fillRect(-player.width / 2, -player.height, player.width, player.height);
     }
     
@@ -173,7 +251,10 @@ export class Renderer {
   private drawEnemies(ctx: CanvasRenderingContext2D, enemies: Enemy[]) {
     enemies.forEach(enemy => {
       if (!enemy.alive) return;
-      let img = assetManager.getImage(enemy.type === 'boss' ? 'gorilla' : (enemy.type === 'air' ? 'bat' : 'monkey'));
+      const key = enemy.type === 'boss' ? 'gorilla' : (enemy.type === 'air' ? 'bat' : 'monkey');
+      const images = assetManager.getImages(key);
+      const frameIndex = images ? Math.floor(Date.now() / 200) % images.length : 0;
+      const img = images ? images[frameIndex] : undefined;
       
       ctx.save();
       // Animation
@@ -198,7 +279,9 @@ export class Renderer {
   }
 
   private drawPineapple(ctx: CanvasRenderingContext2D, pineapple: Entity) {
-    const img = assetManager.getImage('pineapple');
+    const images = assetManager.getImages('pineapple');
+    const frameIndex = pineapple.vx !== 0 ? 1 : 0;
+    const img = images ? images[frameIndex] : undefined;
     ctx.save();
     const bob = Math.sin(Date.now() * 0.005) * 8;
     ctx.translate(pineapple.x, pineapple.y + bob);
