@@ -983,7 +983,7 @@ export default function Game3D() {
   const btn = 'pointer-events-auto flex h-16 w-16 items-center justify-center rounded-2xl border border-white/25 bg-black/45 text-2xl font-black text-white backdrop-blur active:scale-90 touch-none select-none';
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-emerald-950 select-none">
+    <div className="relative h-dvh min-h-dvh w-full overflow-hidden bg-emerald-950 select-none">
       <style>{`
         @keyframes bc-slam { 0% { transform: translateY(-70vh) rotate(-14deg) scale(2.4); opacity: 0; } 55% { transform: translateY(3vh) rotate(3deg) scale(.94); opacity: 1; } 75% { transform: translateY(-1.2vh) rotate(-1deg) scale(1.04); } 100% { transform: none; opacity: 1; } }
         @keyframes bc-rise { from { transform: translateY(46px); opacity: 0; } to { transform: none; opacity: 1; } }
