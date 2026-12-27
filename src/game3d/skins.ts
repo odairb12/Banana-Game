@@ -88,11 +88,14 @@ export function skinById(id: string | null | undefined): CombatSkin {
 }
 
 export function isUnlocked(skin: CombatSkin, progress: SkinProgress): boolean {
+  // Sanitiza antes de comparar: progresso corrompido com Infinity
+  // desbloqueava tudo; NaN virava comparação sempre falsa.
+  const p = sanitizeProgress(progress);
   switch (skin.unlock.kind) {
     case 'free': return true;
-    case 'bananas': return progress.totalBananas >= skin.unlock.amount;
-    case 'level': return progress.bestLevel >= skin.unlock.amount;
-    case 'win': return progress.wins >= skin.unlock.amount;
+    case 'bananas': return p.totalBananas >= skin.unlock.amount;
+    case 'level': return p.bestLevel >= skin.unlock.amount;
+    case 'win': return p.wins >= skin.unlock.amount;
   }
 }
 
@@ -105,11 +108,41 @@ export function newlyUnlocked(before: SkinProgress, after: SkinProgress): Combat
   return SKINS.filter((s) => !isUnlocked(s, before) && isUnlocked(s, after));
 }
 
-export function mergeProgress(a: SkinProgress, b: Partial<SkinProgress>): SkinProgress {
+// Teto são para contadores: acima disso é save corrompido/adulterado,
+// não jogo real (e Infinity/1e308 desbloqueava o catálogo inteiro).
+const MAX_COUNT = 1_000_000;
+
+function saneCount(value: unknown, fallback: number, min: number, max: number): number {
+  // Só número finito de verdade: NaN, ±Infinity, string, null, objeto
+  // e afins caem no fallback em vez de envenenar o progresso.
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(value)));
+}
+
+/**
+ * Progresso sempre são, venha de onde vier (localStorage corrompido,
+ * outra aba, patch parcial): inteiros, sem NaN/Infinity, fase 1..10,
+ * contadores não-negativos e com teto.
+ */
+export function sanitizeProgress(input: unknown): SkinProgress {
+  const raw = (input && typeof input === 'object' && !Array.isArray(input))
+    ? input as Partial<Record<keyof SkinProgress, unknown>>
+    : {};
   return {
-    totalBananas: Math.max(a.totalBananas, Math.floor(b.totalBananas ?? 0)),
-    bestLevel: Math.max(a.bestLevel, Math.min(10, Math.floor(b.bestLevel ?? 1))),
-    wins: Math.max(a.wins, Math.floor(b.wins ?? 0)),
+    totalBananas: saneCount(raw.totalBananas, 0, 0, MAX_COUNT),
+    bestLevel: saneCount(raw.bestLevel, 1, 1, 10),
+    wins: saneCount(raw.wins, 0, 0, MAX_COUNT),
+  };
+}
+
+/** Merge monotônico: nunca regride, dos dois lados sanitizados. */
+export function mergeProgress(a: SkinProgress, b: Partial<SkinProgress>): SkinProgress {
+  const x = sanitizeProgress(a);
+  const y = sanitizeProgress(b);
+  return {
+    totalBananas: Math.max(x.totalBananas, y.totalBananas),
+    bestLevel: Math.max(x.bestLevel, y.bestLevel),
+    wins: Math.max(x.wins, y.wins),
   };
 }
 
@@ -126,22 +159,31 @@ export function loadProgress(storage: StorageLike | null = defaultStorage()): Sk
   try {
     const raw = storage.getItem(PROGRESS_KEY);
     if (!raw) return { ...EMPTY_PROGRESS };
-    return mergeProgress({ ...EMPTY_PROGRESS }, JSON.parse(raw));
+    return sanitizeProgress(JSON.parse(raw));
   } catch { return { ...EMPTY_PROGRESS }; }
 }
 
-export function saveProgress(progress: SkinProgress, storage: StorageLike | null = defaultStorage()): void {
-  try { storage?.setItem(PROGRESS_KEY, JSON.stringify(progress)); } catch { /* salvar é enfeite */ }
+/**
+ * Salva sanitizado e mesclado com o que já está gravado: outra aba
+ * pode ter avançado desde o load, e salvar por cima sem merge
+ * regredia o progresso dela. Retorna o progresso efetivamente salvo.
+ */
+export function saveProgress(progress: SkinProgress, storage: StorageLike | null = defaultStorage()): SkinProgress {
+  const merged = mergeProgress(loadProgress(storage), progress);
+  try { storage?.setItem(PROGRESS_KEY, JSON.stringify(merged)); } catch { /* salvar é enfeite */ }
+  return merged;
 }
 
 export function loadSkinId(progress: SkinProgress, storage: StorageLike | null = defaultStorage()): string {
   try {
     const id = storage?.getItem(SKIN_KEY);
-    const skin = skinById(id);
+    const skin = skinById(typeof id === 'string' ? id : null);
     return isUnlocked(skin, progress) ? skin.id : SKINS[0].id;
   } catch { return SKINS[0].id; }
 }
 
 export function saveSkinId(id: string, storage: StorageLike | null = defaultStorage()): void {
+  // Id desconhecido não grava lixo que o load teria de descartar.
+  if (!SKINS.some((s) => s.id === id)) return;
   try { storage?.setItem(SKIN_KEY, id); } catch { /* idem */ }
 }

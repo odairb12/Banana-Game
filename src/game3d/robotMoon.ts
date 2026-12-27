@@ -78,3 +78,33 @@ export function sideProgress(playerX: number): number {
 
 export const FLAG_X = 9.3;
 export const ROBOT_X = -3.5;
+
+/**
+ * Superfície lunar jogável: chão amplo + plataformas flutuantes de pedra.
+ * O visual (moonScene.ts) é construído exatamente sobre estas caixas.
+ */
+export const MOON_BOXES: Box3D[] = [
+  { cx: 0, top: 0, cz: 0, w: 22, d: 7, h: 1 },
+  { cx: -6, top: 1.6, cz: 0, w: 3.4, d: 3, h: 0.7 },
+  { cx: -1.5, top: 2.8, cz: 0, w: 3, d: 3, h: 0.7 },
+  { cx: 3, top: 1.7, cz: 0, w: 3.4, d: 3, h: 0.7 },
+  { cx: 7, top: 3, cz: 0, w: 3, d: 3, h: 0.7 },
+];
+
+/** Gravidade lunar: pulo alto e flutuante, andar mais leve. */
+export const MOON_PHYSICS = { gravity: -11, jumpSpeed: 9.5, moveSpeed: 5.6, boundsX: 10.4, boundsZ: 3.1 };
+
+export const MOON_SPAWN = { x: -8.6, y: 0, z: 0 };
+export const MOON_ROBOT_POS = { x: 5.4, y: 0, z: 0 };
+
+/** Bananas lunares coletáveis espalhadas pela cena (+100 cada). */
+export const MOON_PICKUPS: { x: number; y: number; z: number }[] = [
+  { x: -6, y: 2.35, z: 0 },
+  { x: -1.5, y: 3.55, z: 0 },
+  { x: 3, y: 2.45, z: 0 },
+  { x: 7, y: 3.75, z: 0 },
+  { x: -3.8, y: 0.75, z: 1.6 },
+  { x: 0.8, y: 0.75, z: -1.6 },
+  { x: 4.9, y: 0.75, z: 1.7 },
+  { x: 9.2, y: 0.75, z: -1.2 },
+];

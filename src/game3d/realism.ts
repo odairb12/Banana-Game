@@ -303,6 +303,10 @@ const isGlowing = (m: THREE.MeshStandardMaterial) =>
 
 function replaceMaterial(mesh: THREE.Mesh, kind: SurfaceKind, keepColor?: string) {
   const old = mesh.material as THREE.MeshStandardMaterial;
+  // Já vestido com esta superfície/cor (reaplicação): nada a trocar,
+  // sem clone nem dispose à toa.
+  if (isCachedMat(old) && old.map === surfaceTexture(kind)
+    && hexOf(old) === (keepColor ?? hexOf(old)).toLowerCase()) return;
   let next = surfMat(kind, keepColor ?? hexOf(old));
   const needsOwn = old.emissive.getHex() !== 0 || old.transparent || old.opacity !== 1;
   if (needsOwn) {
@@ -331,16 +335,45 @@ export function applyMonsterRealism(group: THREE.Group, info: MonsterInfo) {
     return false;
   };
   const eyeMeshes: THREE.Mesh[] = [];
+  // Asas duplicadas (cone original + membrana do animalRealism, ambas
+  // wingL/wingR): fica a membrana translúcida, sai o cone debaixo —
+  // senão são 2 draws por asa e a animação gira a errada (a primeira
+  // da árvore). Coleta antes e remove depois do traverse.
+  const wingsByName = new Map<string, THREE.Mesh[]>();
+  group.traverse((o) => {
+    if (o instanceof THREE.Mesh && (o.name === 'wingL' || o.name === 'wingR')) {
+      const list = wingsByName.get(o.name) ?? [];
+      list.push(o); wingsByName.set(o.name, list);
+    }
+  });
+  for (const list of wingsByName.values()) {
+    if (list.length < 2) continue;
+    const keeper = list.find((x) => (x.material as THREE.MeshStandardMaterial)?.transparent)
+      ?? list.find((x) => x.geometry.type === 'CircleGeometry') ?? list[0];
+    for (const dup of list) {
+      if (dup === keeper) continue;
+      dup.removeFromParent();
+      dup.geometry.dispose();
+      const dm = dup.material as THREE.MeshStandardMaterial;
+      if (dm && !Array.isArray(dm) && !isCachedMat(dm)) dm.dispose();
+    }
+  }
   group.traverse((o) => {
     if (!(o instanceof THREE.Mesh)) return;
     const m = o.material as THREE.MeshStandardMaterial;
-    if (!m || m.transparent || m.vertexColors || isGlowing(m)) return;
+    if (!m || Array.isArray(m)) return;
+    // Asa ANTES do skip de transparente: a membrana já nasce
+    // transparente e o check antigo a pulava — ela nunca recebia a
+    // textura de asa com veias.
     if (o.name === 'wingL' || o.name === 'wingR') {
+      if (m.map === surfaceTexture('wing')) return; // já vestida
       const wing = surfMat('wing', '#dbeafe').clone();
-      wing.transparent = true; wing.opacity = info.body === 'morcego' ? 0.82 : 0.5;
+      wing.transparent = true;
+      wing.opacity = m.transparent ? m.opacity : (info.body === 'morcego' ? 0.82 : 0.5);
       wing.side = THREE.DoubleSide; wing.depthWrite = false;
       o.material = wing; if (!isCachedMat(m)) m.dispose(); return;
     }
+    if (m.transparent || m.vertexColors || isGlowing(m)) return;
     if (o.name === 'eye') { replaceMaterial(o, 'gloss'); eyeMeshes.push(o); return; }
     if (o.name === 'tongue') { replaceMaterial(o, 'wet'); return; }
     const hex = hexOf(m);
@@ -351,22 +384,27 @@ export function applyMonsterRealism(group: THREE.Group, info: MonsterInfo) {
     replaceMaterial(o, 'micro');
   });
   // Reflexo branco no olho: o detalhe que mais vende "bicho de verdade".
+  // Nomeado e conferido: reaplicar o realismo não empilha reflexos.
   for (const eye of eyeMeshes) {
+    if (eye.children.some((c) => c.name === 'eyeGlint')) continue;
     const geo = eye.geometry as THREE.SphereGeometry;
     const r = geo.parameters?.radius ?? 0.06;
     const glint = new THREE.Mesh(
       new THREE.SphereGeometry(r * 0.34, 6, 6),
       new THREE.MeshBasicMaterial({ color: '#ffffff' }),
     );
+    glint.name = 'eyeGlint';
     glint.position.set(r * 0.62, r * 0.58, r * 0.34);
     glint.castShadow = false;
     eye.add(glint);
   }
-  // Bigodes do leão/macaco e focinho úmido.
-  if (headGroup && (info.head === 'leao' || info.head === 'macaco')) {
+  // Bigodes do leão/macaco e focinho úmido (uma vez só, mesmo reaplicando).
+  if (headGroup && (info.head === 'leao' || info.head === 'macaco')
+    && !headGroup.children.some((c) => c.name === 'whisker')) {
     const whiskerMat = new THREE.MeshBasicMaterial({ color: '#f8fafc', transparent: true, opacity: 0.75 });
     for (const sd of [-1, 1]) for (let i = 0; i < 3; i++) {
       const w = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.002, 0.62, 4), whiskerMat);
+      w.name = 'whisker';
       w.position.set(0.52, -0.1 + i * 0.07, sd * 0.3);
       w.rotation.set(sd * (1.25 - i * 0.16), 0, -1.25);
       w.castShadow = false;
@@ -387,7 +425,7 @@ export function applyObjectRealism(world: THREE.Group) {
     const nowSkipped = skipped || skip.has(o.name);
     if (!nowSkipped && o instanceof THREE.Mesh) {
       const m = o.material as THREE.MeshStandardMaterial;
-      if (m && !m.transparent && !m.vertexColors && !isGlowing(m) && m.isMeshStandardMaterial) {
+      if (m && !Array.isArray(m) && m.isMeshStandardMaterial && !m.transparent && !m.vertexColors && !isGlowing(m)) {
         const kind = o.name === 'goalFlag' ? 'cloth' : surfaceForObject(hexOf(m), o.geometry.type);
         replaceMaterial(o, kind);
       }

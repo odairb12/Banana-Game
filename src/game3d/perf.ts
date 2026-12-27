@@ -9,6 +9,8 @@ export type QualityTier = 0 | 1 | 2; // 0 = leve, 1 = equilibrado, 2 = bonito
 export interface DeviceHints {
   /** Largura CSS da tela (px). */
   width: number;
+  /** Altura CSS da tela (px) — celular em paisagem tem largura grande. */
+  height?: number;
   /** devicePixelRatio do aparelho. */
   dpr: number;
   /** Ponteiro grosso (dedo) em vez de mouse. */
@@ -25,12 +27,20 @@ export interface DeviceHints {
  * governador sobe se sobrar fôlego. Desktop começa no bonito.
  */
 export function initialTier(h: DeviceHints): QualityTier {
-  const phone = h.coarsePointer && h.width < 900;
+  const shortSide = Math.min(h.width, h.height ?? h.width);
+  const phone = h.coarsePointer && shortSide < 600;
   if (phone) {
     if ((h.cores !== undefined && h.cores <= 4) || (h.memoryGb !== undefined && h.memoryGb <= 3)) return 0;
     return 1;
   }
-  return 2;
+  // Ponteiro grosso nunca nasce no bonito (tablet/celular em paisagem):
+  // o governador pode subir depois se sobrar FPS — mas respeitando o teto.
+  return h.coarsePointer ? 1 : 2;
+}
+
+/** Teto do governador: aparelho de toque fica no equilibrado. */
+export function maxTierFor(h: DeviceHints): QualityTier {
+  return h.coarsePointer ? 1 : 2;
 }
 
 /** Teto de pixelRatio por nível (o maior custo em GPU de celular). */
@@ -41,7 +51,7 @@ export function pixelRatioFor(tier: QualityTier, dpr: number): number {
 
 /** Lado do mapa de sombra por nível (0 = sem sombra dinâmica). */
 export function shadowSizeFor(tier: QualityTier): number {
-  return tier === 2 ? 1536 : tier === 1 ? 1024 : 512;
+  return tier === 2 ? 2048 : tier === 1 ? 1024 : 0; // 0 = sem sombra dinâmica (tier leve de verdade)
 }
 
 export interface GovernorState {
@@ -53,10 +63,14 @@ export interface GovernorState {
   /** Segundos acumulados de FPS bom/ruim para decidir. */
   badFor: number;
   goodFor: number;
+  /** Teto que o governador nunca ultrapassa. */
+  maxTier: QualityTier;
 }
 
-export function newGovernor(tier: QualityTier): GovernorState {
-  return { tier, emaMs: 16.7, sinceChange: 0, badFor: 0, goodFor: 0 };
+export function newGovernor(tier: QualityTier, maxTier: QualityTier = 2): GovernorState {
+  // sinceChange nasce em 2,2: a primeira descida só espera o cooldown
+  // inicial de 0,8 s (não 3 s sofrendo), as seguintes mantêm 3 s.
+  return { tier, emaMs: 16.7, sinceChange: 2.2, badFor: 0, goodFor: 0, maxTier };
 }
 
 /**
@@ -69,10 +83,13 @@ export function governorStep(s: GovernorState, frameMs: number, dt: number): Qua
     // EMA com peso maior no frame atual: reage em ~10 frames.
     s.emaMs += (frameMs - s.emaMs) * 0.1;
   }
-  s.sinceChange += dt;
+  // Tempo real do frame (não o dt clampado do jogo): a 10 FPS o dt do
+  // jogo é 0,05 mas o frame levou 0,1 — sem isso a descida atrasava 2x.
+  const realDt = frameMs > 0 && frameMs < 250 ? Math.min(frameMs / 1000, 0.25) : dt;
+  s.sinceChange += realDt;
   const fps = 1000 / Math.max(s.emaMs, 0.01);
-  if (fps < 42) { s.badFor += dt; s.goodFor = 0; }
-  else if (fps > 57) { s.goodFor += dt; s.badFor = 0; }
+  if (fps < 42) { s.badFor += realDt; s.goodFor = 0; }
+  else if (fps > 57) { s.goodFor += realDt; s.badFor = 0; }
   else { s.badFor = 0; s.goodFor = 0; }
 
   if (s.sinceChange < 3) return null;
@@ -81,7 +98,7 @@ export function governorStep(s: GovernorState, frameMs: number, dt: number): Qua
     s.sinceChange = 0; s.badFor = 0;
     return s.tier;
   }
-  if (s.goodFor >= 6 && s.tier < 2) {
+  if (s.goodFor >= 6 && s.tier < s.maxTier) {
     s.tier = (s.tier + 1) as QualityTier;
     s.sinceChange = 0; s.goodFor = 0;
     return s.tier;

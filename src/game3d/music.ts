@@ -89,13 +89,30 @@ export function patternAt(track: Track, bar: number, step: number, intensity: nu
   return ev;
 }
 
+// Bateria/baixo só acima de 0.25 (patternAt): pausa, menu, vitória e
+// derrota ficam abaixo disso — antes 0.35/0.45 mantinham a bateria
+// tocando em pausa/vitória, contra o desenho.
 export const intensityFor = (status: SceneStatus): number =>
   status === 'playing' || status === 'countdown' || status === 'stageClear' ? 1
-    : status === 'paused' ? 0.35
+    : status === 'paused' ? 0.2
     : status === 'idle' ? 0.15
-    : 0.45; // win / gameOver: a floresta respira, sem bateria
+    : 0.2; // win / gameOver: a floresta respira, sem bateria
 
 const freq = (midi: number) => 440 * Math.pow(2, (midi - 69) / 12);
+
+/**
+ * Anti-backlog: ao voltar de segundo plano o relógio do AudioContext
+ * andou (ou o timer ficou estrangulado) e nextTime ficou no passado;
+ * sem isto o schedule agenda milhares de passos atrasados de uma vez.
+ * Atraso pequeno é tolerado (jitter normal do timer).
+ */
+export function resyncNextTime(nextTime: number, currentTime: number): number {
+  if (!Number.isFinite(nextTime) || !Number.isFinite(currentTime)) return currentTime + 0.06;
+  return nextTime < currentTime - 0.1 ? currentTime + 0.06 : nextTime;
+}
+
+/** Beep só soa com som ligado e aba visível (mudo silencia os bipes). */
+export const shouldPlayBeep = (muted: boolean, hidden: boolean): boolean => !muted && !hidden;
 
 export class Soundtrack {
   private ctx: AudioContext | null = null;
@@ -109,12 +126,22 @@ export class Soundtrack {
   private pendingTrack: Track | null = null; // troca só na virada do compasso
   private intensity = 0.15;
   private muted = false;
+  private wantStarted = false; // ensureStarted já foi pedido (gesto do usuário)
+  private noiseBuffer: AudioBuffer | null = null;
+  private visibilityHandler: (() => void) | null = null;
+
+  get isMuted(): boolean { return this.muted; }
 
   // Só chamar a partir de gesto do usuário (política de autoplay).
+  // Em segundo plano não cria nem retoma contexto: marca a intenção e
+  // o visibilitychange destrava ao voltar (sem backlog de passos).
   ensureStarted() {
+    this.wantStarted = true;
     try {
+      if (typeof document !== 'undefined' && document.hidden) { this.installVisibility(); return; }
       if (!this.ctx) {
         const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (!AC) return;
         this.ctx = new AC();
         this.master = this.ctx.createGain();
         this.master.gain.value = this.muted ? 0 : 0.42;
@@ -124,14 +151,51 @@ export class Soundtrack {
         this.startWind();
         this.nextTime = this.ctx.currentTime + 0.06;
         this.timer = window.setInterval(() => this.schedule(), 90);
+        this.installVisibility();
       }
-      void this.ctx.resume();
+      this.resume();
     } catch { /* áudio é enfeite: nunca quebra o jogo */ }
+  }
+
+  /** Destrava o contexto (suspended/interrupted do Safari) sem backlog. */
+  resume() {
+    if (!this.ctx) { if (this.wantStarted) this.ensureStarted(); return; }
+    if (typeof document !== 'undefined' && document.hidden) return;
+    // Reancora o próximo passo: nada de despejar o atraso acumulado.
+    this.nextTime = resyncNextTime(this.nextTime, this.ctx.currentTime);
+    if (this.ctx.state !== 'running') {
+      void this.ctx.resume().catch(() => undefined);
+    }
+  }
+
+  private installVisibility() {
+    if (this.visibilityHandler || typeof document === 'undefined') return;
+    this.visibilityHandler = () => {
+      if (document.hidden) {
+        // Escondeu: suspende o contexto inteiro (trilha, vento e beeps
+        // param juntos) em vez de tocar com o jogo congelado.
+        if (this.ctx && this.ctx.state === 'running') void this.ctx.suspend().catch(() => undefined);
+      } else if (this.wantStarted) {
+        this.ensureStarted(); // cria se preciso + resume + resync
+        this.schedule();
+      }
+    };
+    document.addEventListener('visibilitychange', this.visibilityHandler);
+    window.addEventListener('pagehide', this.visibilityHandler);
+    window.addEventListener('pageshow', this.visibilityHandler); // volta do bfcache
   }
 
   setScene(level: number, status: SceneStatus) {
     const next = trackForLevel(level);
-    if (next !== this.track) this.pendingTrack = next;
+    if (!this.ctx) {
+      // Antes de começar não há compasso para esperar: a trilha já
+      // nasce na cena certa (sem pendingTrack fantasma da fase 1).
+      this.track = next; this.pendingTrack = null;
+    } else if (next === this.track) {
+      this.pendingTrack = null; // voltou à trilha atual: cancela a troca
+    } else {
+      this.pendingTrack = next;
+    }
     this.intensity = intensityFor(status);
     if (this.windGain && this.ctx) {
       const dark = next.mood !== 'encantada';
@@ -146,17 +210,56 @@ export class Soundtrack {
     }
   }
 
+  /**
+   * Bipe de interface no MESMO contexto/master da trilha: o mudo
+   * silencia também os beeps e o resume destrava contexto suspended
+   * (ex.: entrada por ?play=N sem gesto). Retorna se soou.
+   * Game3D deve delegar o beep local para cá.
+   */
+  beep(frequency: number, delay = 0, dur = 0.12, type: OscillatorType = 'triangle'): boolean {
+    const hidden = typeof document !== 'undefined' && document.hidden;
+    if (!shouldPlayBeep(this.muted, hidden)) return false;
+    if (!Number.isFinite(frequency) || frequency <= 0) return false;
+    try {
+      this.ensureStarted();
+      if (!this.ctx || !this.master) return false;
+      const t = this.ctx.currentTime + Math.min(2, Math.max(0, Number.isFinite(delay) ? delay : 0));
+      const d = Math.min(1, Math.max(0.03, Number.isFinite(dur) ? dur : 0.12));
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = type; osc.frequency.setValueAtTime(frequency, t);
+      gain.gain.setValueAtTime(0.12, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + d);
+      osc.connect(gain).connect(this.master);
+      osc.onended = () => { osc.disconnect(); gain.disconnect(); };
+      osc.start(t); osc.stop(t + d + 0.02);
+      return true;
+    } catch { return false; }
+  }
+
   dispose() {
     if (this.timer !== null) window.clearInterval(this.timer);
     this.timer = null;
+    if (this.visibilityHandler && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.visibilityHandler);
+      window.removeEventListener('pagehide', this.visibilityHandler);
+      window.removeEventListener('pageshow', this.visibilityHandler);
+      this.visibilityHandler = null;
+    }
+    this.wantStarted = false;
+    this.pendingTrack = null;
+    this.noiseBuffer = null;
     void this.ctx?.close().catch(() => undefined);
-    this.ctx = null;
+    this.ctx = null; this.master = null; this.windGain = null;
   }
 
   private schedule() {
     if (!this.ctx) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    this.nextTime = resyncNextTime(this.nextTime, this.ctx.currentTime);
     const stepDur = 60 / this.track.bpm / 4;
-    while (this.nextTime < this.ctx.currentTime + 0.28) {
+    let guard = 0; // teto duro por chamada, mesmo se o relógio pular
+    while (this.nextTime < this.ctx.currentTime + 0.28 && guard++ < 64) {
       for (const ev of patternAt(this.track, this.bar, this.step, this.intensity)) {
         this.voice(ev, this.nextTime, stepDur);
       }
@@ -185,19 +288,27 @@ export class Soundtrack {
     osc.frequency.setValueAtTime(freq(midi), t);
     if (glideTo !== undefined) osc.frequency.exponentialRampToValueAtTime(freq(glideTo), t + dur);
     osc.detune.value = detune;
-    osc.connect(this.env(t, peak, dur));
+    const env = this.env(t, peak, dur);
+    osc.connect(env);
+    osc.onended = () => { osc.disconnect(); env.disconnect(); };
     osc.start(t); osc.stop(t + dur + 0.05);
   }
 
   private noise(t: number, dur: number, peak: number, filterType: BiquadFilterType, filterFreq: number) {
     const ctx = this.ctx!;
-    const buffer = ctx.createBuffer(1, Math.max(1, Math.floor(ctx.sampleRate * dur)), ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
-    const src = ctx.createBufferSource(); src.buffer = buffer;
+    // Buffer de ruído único e reusado: alocar um por hat era lixo
+    // constante no GC do celular. O envelope corta na duração pedida.
+    if (!this.noiseBuffer) {
+      this.noiseBuffer = ctx.createBuffer(1, Math.max(1, Math.floor(ctx.sampleRate * 0.25)), ctx.sampleRate);
+      const data = this.noiseBuffer.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    }
+    const src = ctx.createBufferSource(); src.buffer = this.noiseBuffer;
     const filter = ctx.createBiquadFilter(); filter.type = filterType; filter.frequency.value = filterFreq;
-    src.connect(filter).connect(this.env(t, peak, dur));
-    src.start(t);
+    const env = this.env(t, peak, dur);
+    src.connect(filter).connect(env);
+    src.onended = () => { src.disconnect(); filter.disconnect(); env.disconnect(); };
+    src.start(t); src.stop(t + dur + 0.05);
   }
 
   private startWind() {
@@ -226,7 +337,9 @@ export class Soundtrack {
         const osc = this.ctx!.createOscillator();
         osc.frequency.setValueAtTime(150, t);
         osc.frequency.exponentialRampToValueAtTime(42, t + 0.12);
-        osc.connect(this.env(t, 0.85 * ev.gain, 0.16));
+        const env = this.env(t, 0.85 * ev.gain, 0.16);
+        osc.connect(env);
+        osc.onended = () => { osc.disconnect(); env.disconnect(); };
         osc.start(t); osc.stop(t + 0.2);
         break;
       }
@@ -256,7 +369,9 @@ export class Soundtrack {
             const filter = this.ctx!.createBiquadFilter();
             filter.type = 'lowpass';
             filter.frequency.value = mood === 'encantada' ? 2200 : 750;
-            osc.connect(filter).connect(this.env(t, 0.055 * ev.gain, barDur, barDur * 0.3));
+            const env = this.env(t, 0.055 * ev.gain, barDur, barDur * 0.3);
+            osc.connect(filter).connect(env);
+            osc.onended = () => { osc.disconnect(); filter.disconnect(); env.disconnect(); };
             osc.start(t); osc.stop(t + barDur + 0.1);
           }
         }

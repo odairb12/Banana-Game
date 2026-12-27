@@ -53,7 +53,11 @@ export function groundHeightAt(pos: Vec3, boxes: Box3D[], prevY: number): number
   return best;
 }
 
-export interface PlayerState { pos: Vec3; vel: Vec3; onGround: boolean; coyote: number; jumpBuffer: number }
+export interface PlayerState {
+  pos: Vec3; vel: Vec3; onGround: boolean; coyote: number; jumpBuffer: number;
+  /** Eventos do último passo (animação/som): preenchidos por stepPlayer. */
+  skidding?: boolean; justJumped?: boolean; justLanded?: number; bumpedHead?: boolean;
+}
 export interface InputState { x: number; z: number; jumpPressed: boolean; jumpHeld: boolean }
 
 // Fundo sólido da plataforma: o visual desce ~2,2 abaixo do topo (terra),
@@ -68,24 +72,68 @@ function overlaps(pos: Vec3, box: Box3D): boolean {
     pos.y + WORLD.playerHeight > boxBottom(box);
 }
 
-export function stepPlayer(p: PlayerState, input: InputState, boxes: Box3D[], dt: number): PlayerState {
-  const clamped = Math.min(dt, 1 / 30);
+/** Timestep único do jogo: jogador e inimigos usam o mesmo teto. */
+export const MAX_DT = 1 / 30;
+export function clampDt(dt: number): number {
+  return Number.isFinite(dt) ? Math.max(0, Math.min(dt, MAX_DT)) : 0;
+}
+
+/**
+ * X livre no chão perto do preferido: nenhum pilar/plataforma elevada
+ * sobrepondo o raio em XZ. Resolve spawn de chefão/abacaxi/robô
+ * nascendo dentro de pilar (fases 2,5,7,8,9,10).
+ */
+export function findClearGroundX(boxes: Box3D[], preferredX: number, z = 0, radius = 0.9): number {
+  const blocked = (x: number) => boxes.some((b) => b.top > 0.35 && boxBottom(b) < 1.6 &&
+    Math.abs(x - b.cx) < b.w / 2 + radius && Math.abs(z - b.cz) < b.d / 2 + radius);
+  if (!blocked(preferredX)) return preferredX;
+  for (let step = 0.25; step <= 9; step += 0.25) {
+    for (const cand of [preferredX + step, preferredX - step]) {
+      if (cand >= -9.4 && cand <= 9.4 && !blocked(cand)) return cand;
+    }
+  }
+  return preferredX;
+}
+
+export interface PhysicsOptions { gravity?: number; jumpSpeed?: number; moveSpeed?: number; boundsX?: number; boundsZ?: number }
+
+export function stepPlayer(p: PlayerState, input: InputState, boxes: Box3D[], dt: number, physics: PhysicsOptions = {}): PlayerState {
+  const clamped = clampDt(dt);
   const len = Math.hypot(input.x, input.z) || 1;
-  const speed = WORLD.moveSpeed;
-  p.vel.x = (input.x / len) * speed * Math.min(1, Math.abs(input.x) + Math.abs(input.z));
-  p.vel.z = (input.z / len) * speed * Math.min(1, Math.abs(input.x) + Math.abs(input.z));
+  const speed = physics.moveSpeed ?? WORLD.moveSpeed;
+  const jumpSpeed = physics.jumpSpeed ?? WORLD.jumpSpeed;
+  // Jeito de jogar de plataforma clássico: aceleração e atrito em vez de
+  // velocidade instantânea — arranca, freia derrapando ao inverter e
+  // desliza um pouco ao soltar (controle no ar mais suave que no chão).
+  const mag = Math.min(1, Math.abs(input.x) + Math.abs(input.z));
+  const targetX = (input.x / len) * speed * mag;
+  const targetZ = (input.z / len) * speed * mag;
+  const dot = p.vel.x * targetX + p.vel.z * targetZ;
+  p.skidding = p.onGround && mag > 0.1 && dot < -2 && Math.hypot(p.vel.x, p.vel.z) > speed * 0.45;
+  const rate = p.skidding ? 95 : mag > 0.1 ? (p.onGround ? 58 : 34) : (p.onGround ? 64 : 6);
+  const approach = (cur: number, tgt: number) =>
+    cur < tgt ? Math.min(tgt, cur + rate * clamped) : Math.max(tgt, cur - rate * clamped);
+  p.vel.x = approach(p.vel.x, targetX);
+  p.vel.z = approach(p.vel.z, targetZ);
+  p.justJumped = false; p.justLanded = 0; p.bumpedHead = false;
 
   p.coyote = p.onGround ? 0.13 : Math.max(0, p.coyote - clamped);
   p.jumpBuffer = input.jumpPressed ? 0.13 : Math.max(0, p.jumpBuffer - clamped);
 
   if (p.jumpBuffer > 0 && (p.onGround || p.coyote > 0)) {
-    p.vel.y = WORLD.jumpSpeed;
+    p.vel.y = jumpSpeed;
     p.onGround = false;
     p.coyote = 0;
     p.jumpBuffer = 0;
+    p.justJumped = true;
   }
-  if (!input.jumpHeld && p.vel.y > 5) p.vel.y = Math.max(5, p.vel.y - 65 * clamped);
-  p.vel.y += WORLD.gravity * clamped;
+  const cut = jumpSpeed * 0.34;
+  if (!input.jumpHeld && p.vel.y > cut) p.vel.y = Math.max(cut, p.vel.y - 65 * clamped);
+  // Gravidade de plataforma: flutua um instante no ápice (segurando o
+  // pulo) e cai mais rápido do que sobe — pulo legível e responsivo.
+  const baseGravity = physics.gravity ?? WORLD.gravity;
+  const gravityScale = p.vel.y < 0 ? 1.45 : (input.jumpHeld && Math.abs(p.vel.y) < 3.2 ? 0.5 : 1);
+  p.vel.y = Math.max(-24, p.vel.y + baseGravity * gravityScale * clamped);
 
   const r = WORLD.playerRadius;
   // Eixo X com colisão lateral (parede bloqueia)
@@ -102,20 +150,23 @@ export function stepPlayer(p: PlayerState, input: InputState, boxes: Box3D[], dt
     p.pos.z = prevZ <= box.cz ? box.cz - box.d / 2 - r : box.cz + box.d / 2 + r;
     p.vel.z = 0;
   }
-  p.pos.x = Math.max(-10.4, Math.min(10.4, p.pos.x));
-  p.pos.z = Math.max(-4.4, Math.min(4.4, p.pos.z));
+  const bx = physics.boundsX ?? 10.4, bz = physics.boundsZ ?? 4.4;
+  p.pos.x = Math.max(-bx, Math.min(bx, p.pos.x));
+  p.pos.z = Math.max(-bz, Math.min(bz, p.pos.z));
 
   // Eixo Y: pouso por cima e batida de cabeça por baixo
   const prevY = p.pos.y;
+  const wasGround = p.onGround;
   p.pos.y += p.vel.y * clamped;
   p.onGround = false;
   for (const box of boxes) {
     if (!insideBox(p.pos, box)) continue;
     if (p.vel.y <= 0 && prevY >= box.top - 0.35 && p.pos.y <= box.top) {
+      if (!wasGround && p.vel.y < -3) p.justLanded = -p.vel.y;
       p.pos.y = box.top; p.vel.y = 0; p.onGround = true;
     } else if (p.vel.y > 0 && prevY + WORLD.playerHeight <= boxBottom(box) + 0.05 &&
                p.pos.y + WORLD.playerHeight > boxBottom(box)) {
-      p.pos.y = boxBottom(box) - WORLD.playerHeight; p.vel.y = 0;
+      p.pos.y = boxBottom(box) - WORLD.playerHeight; p.vel.y = 0; p.bumpedHead = true;
     }
   }
   return p;
@@ -126,16 +177,20 @@ export function distance3D(a: Vec3, b: Vec3): number {
 }
 
 /** Abacaxi fugitivo: corre do jogador no plano XZ, sem sair do mundo. */
-export function fleeStep(target: Vec3, threat: Vec3, dt: number, speed = 3.4): Vec3 {
+export function fleeStep(target: Vec3, threat: Vec3, dt: number, speed = 3.4, boxes: Box3D[] = []): Vec3 {
   const dx = target.x - threat.x;
   const dz = target.z - threat.z;
   const d = Math.hypot(dx, dz);
   if (d > 4.2 || d === 0) return target;
   const urgency = 1 - d / 4.2;
-  target.x += (dx / d) * speed * (0.45 + urgency) * dt;
-  target.z += (dz / d) * speed * (0.45 + urgency) * dt;
-  target.x = Math.max(-9.6, Math.min(9.6, target.x));
-  target.z = Math.max(-3.4, Math.min(3.4, target.z));
+  const step = speed * (0.45 + urgency) * clampDt(dt);
+  // Por eixo, sem entrar em pilar: desliza pela parede em vez de sumir nela.
+  const blockedAt = (x: number, z: number) => boxes.some((b) => b.top > 0.35 && boxBottom(b) < 1.6 &&
+    Math.abs(x - b.cx) < b.w / 2 + 0.45 && Math.abs(z - b.cz) < b.d / 2 + 0.45);
+  const nx = Math.max(-9.6, Math.min(9.6, target.x + (dx / d) * step));
+  if (!blockedAt(nx, target.z)) target.x = nx;
+  const nz = Math.max(-3.4, Math.min(3.4, target.z + (dz / d) * step));
+  if (!blockedAt(target.x, nz)) target.z = nz;
   return target;
 }
 
