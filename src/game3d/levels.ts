@@ -1,0 +1,21 @@
+import type { Platform2D } from './logic';
+
+export interface Level3D {
+  level: number; name: string; subtitle: string;
+  sky: string; fog: string; accent: string; ground: string; platform: string;
+  platforms: Platform2D[];
+}
+
+// As mesmas 10 fases e plataformas do jogo 2D, agora com tema 3D próprio.
+export const LEVELS: Level3D[] = [
+  { level: 1, name: 'Jungle Entrance', subtitle: 'Welcome to the Wild', sky: '#7dd3a8', fog: '#064e3b', accent: '#34d399', ground: '#166534', platform: '#3f6212', platforms: [{x:0,y:840,width:1600,height:60},{x:250,y:660,width:400,height:50},{x:950,y:600,width:450,height:50},{x:600,y:420,width:400,height:50}] },
+  { level: 2, name: 'Canopy Climb', subtitle: 'Reach for the Sky', sky: '#6ee7b7', fog: '#047857', accent: '#10b981', ground: '#14532d', platform: '#365314', platforms: [{x:0,y:840,width:1600,height:60},{x:150,y:680,width:350,height:50},{x:600,y:540,width:400,height:50},{x:1100,y:400,width:350,height:50},{x:400,y:280,width:500,height:50}] },
+  { level: 3, name: 'Treetop Bridges', subtitle: 'High Altitude Hazard', sky: '#5eead4', fog: '#0f766e', accent: '#2dd4bf', ground: '#134e4a', platform: '#713f12', platforms: [{x:0,y:840,width:500,height:60},{x:600,y:840,width:1000,height:60},{x:100,y:650,width:350,height:50},{x:550,y:500,width:500,height:50},{x:1150,y:350,width:350,height:50},{x:200,y:250,width:400,height:50}] },
+  { level: 4, name: 'Misty Waterfalls', subtitle: 'Cascading Ledges', sky: '#93c5fd', fog: '#1e3a8a', accent: '#38bdf8', ground: '#1e3a5f', platform: '#334155', platforms: [{x:0,y:840,width:1600,height:60},{x:200,y:700,width:300,height:50},{x:600,y:580,width:400,height:50},{x:1100,y:460,width:350,height:50},{x:700,y:320,width:300,height:50},{x:200,y:220,width:350,height:50}] },
+  { level: 5, name: 'Ancient Ruins', subtitle: 'Sacred Pillars', sky: '#fcd34d', fog: '#78350f', accent: '#fbbf24', ground: '#713f12', platform: '#78716c', platforms: [{x:0,y:840,width:1600,height:60},{x:100,y:660,width:300,height:50},{x:500,y:660,width:250,height:50},{x:850,y:660,width:250,height:50},{x:1200,y:660,width:300,height:50},{x:300,y:450,width:400,height:50},{x:900,y:450,width:400,height:50},{x:600,y:260,width:400,height:50}] },
+  { level: 6, name: 'Volcano Slopes', subtitle: 'Rising Temperature', sky: '#fda4af', fog: '#881337', accent: '#f43f5e', ground: '#450a0a', platform: '#292524', platforms: [{x:0,y:840,width:400,height:60},{x:500,y:840,width:600,height:60},{x:1200,y:840,width:400,height:60},{x:200,y:640,width:350,height:50},{x:1050,y:640,width:350,height:50},{x:550,y:460,width:500,height:50},{x:300,y:280,width:300,height:50},{x:1000,y:280,width:300,height:50}] },
+  { level: 7, name: 'Sky Islands', subtitle: 'Floating Cliffs', sky: '#a5b4fc', fog: '#312e81', accent: '#818cf8', ground: '#312e81', platform: '#475569', platforms: [{x:0,y:840,width:350,height:60},{x:450,y:720,width:300,height:50},{x:850,y:720,width:300,height:50},{x:1250,y:840,width:350,height:60},{x:200,y:520,width:350,height:50},{x:1050,y:520,width:350,height:50},{x:600,y:340,width:400,height:50},{x:200,y:180,width:300,height:50}] },
+  { level: 8, name: 'Twilight Cavern', subtitle: 'Shadows in the Dark', sky: '#d8b4fe', fog: '#581c87', accent: '#c084fc', ground: '#3b0764', platform: '#44403c', platforms: [{x:0,y:840,width:1600,height:60},{x:150,y:680,width:300,height:50},{x:550,y:600,width:500,height:50},{x:1150,y:680,width:300,height:50},{x:300,y:440,width:400,height:50},{x:900,y:440,width:400,height:50},{x:600,y:260,width:400,height:50}] },
+  { level: 9, name: 'Gorilla Fortress', subtitle: 'Guarded Gateways', sky: '#f0abfc', fog: '#701a75', accent: '#e879f9', ground: '#4a044e', platform: '#57534e', platforms: [{x:0,y:840,width:1600,height:60},{x:100,y:680,width:350,height:50},{x:500,y:560,width:600,height:50},{x:1150,y:680,width:350,height:50},{x:250,y:420,width:350,height:50},{x:1000,y:420,width:350,height:50},{x:550,y:280,width:500,height:50}] },
+  { level: 10, name: 'Gorilla King Lair', subtitle: 'The Ultimate Showdown', sky: '#fca5a5', fog: '#991b1b', accent: '#ef4444', ground: '#450a0a', platform: '#292524', platforms: [{x:0,y:840,width:1600,height:60},{x:150,y:600,width:350,height:50},{x:1100,y:600,width:350,height:50},{x:550,y:420,width:500,height:50}] },
+];

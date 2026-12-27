@@ -1,0 +1,97 @@
+# Banana Chase 3D 🍌
+
+Evolução 3D do Banana Game: as mesmas 10 fases, plataformas, inimigos e o
+Gorilla King do jogo 2D, agora em mundo 3D de verdade (Three.js), com
+personagens low-poly procedurais — sem depender dos sprites antigos.
+
+## Introduções 🎬
+
+- **Abertura cinematográfica** (pulável com um toque): a cena 3D já nasce
+  viva — câmera orbital, herói perseguindo o abacaxi em círculo, chuva de
+  folhas/confete 3D e CSS, raios girando, logo despencando letra a letra
+  com gradiente animado e marquee na base.
+- **Menu sobre a cena**: título animado, mascotes flutuando, botões com
+  brilho varrendo e jingle sintetizado (WebAudio, sem asset).
+- **Introdução de cada fase**: cartão que atravessa a tela com nome, tema e
+  objetivo (alerta vermelho na batalha final), contagem **3-2-1-VAI** com
+  bips e câmera varrendo até alinhar atrás do herói.
+- Respeita `prefers-reduced-motion`.
+
+## Trilha sonora 🎧
+
+Música eletrônica moderna **procedural** (WebAudio, zero assets) que muda
+com o cenário, trocando na virada do compasso ao mudar de fase:
+
+- **Floresta encantada** (fases 1–4 e 7): modo lídio luminoso, progressão
+  pop I–V–vi–IV, bateria four-on-the-floor, baixo pulsante com sub, harpa/
+  marimba, pads brilhantes e passarinhos.
+- **Floresta macabra** (fases 5, 6, 8 e 9): menor harmônico, drone grave
+  desafinado, sino dissonante de trítono, batida de coração, vento e pads
+  escuros filtrados.
+- **Covil do Gorilla King** (fase 10): frígio martelado a 138 BPM, kick
+  duplo e acordes diminutos.
+
+No menu a trilha é só ambiente (pad + arpejo); jogando, a bateria entra;
+pausado, ela abaixa. Botão 🔊/🔇 no HUD silencia (preferência salva).
+
+## Skins de combate 🥷👑
+
+8 skins desbloqueáveis **jogando** (sem pagar nada), no botão **Skins** do
+menu — troca ao vivo, até no meio da pausa, e fica salva no aparelho:
+
+| Skin | Raridade | Como liberar |
+| --- | --- | --- |
+| 🍌 Banana Clássica | comum | liberada |
+| 🥷 Ninja da Sombra | rara | 25 bananas no total |
+| 🪖 Soldado da Selva | rara | alcançar a fase 4 |
+| 🏴‍☠️ Capitã Casca | épica | 60 bananas no total |
+| 🤖 Robô Neon | épica | alcançar a fase 7 |
+| 🔥 Fúria Ígnea | épica | 110 bananas no total |
+| 👻 Fantasma Macabro | lendária | 180 bananas no total |
+| 👑 Rei Banana | lendária | derrotar o Gorilla King |
+
+Cada skin muda tudo: cores do corpo/membros/tênis, acessório 3D (bandana,
+capacete, chapéu pirata, visor neon, moicano de chamas animado, capuz com
+capa, coroa), cinto e luvas de combate, formato e cor do projétil
+(orbe, shuriken girando, espinho, estrela), rastro luminoso do tiro e aura
+giratória no chão. Ao liberar uma skin nova, o jogo avisa na tela.
+Progresso (bananas acumuladas, fase máxima, vitórias) salvo em
+`localStorage`.
+
+## Como jogar
+
+- **W A S D / setas** — mover (inclusive para frente e para trás, em profundidade)
+- **Espaço** — pular (segure para pular mais alto; coyote time e jump buffer)
+- **F / Shift** — atirar
+- **Arrastar / Q / E** — girar a câmera · **P / Esc** — pausar
+- **Celular** — botões na tela: direcional, PULAR e 🔥
+
+Objetivo das fases 1–9: capturar o **abacaxi fugitivo** (ele corre de você).
+Colete bananas (+100), derrote macacos e morcegos atirando ou pisando (+250).
+Na fase 10, derrote o **Gorilla King** (15 HP) — ele persegue você.
+
+## Arquitetura
+
+- `src/game3d/logic.ts` — lógica pura e testável: conversão das plataformas
+  2D para caixas 3D, física do jogador (gravidade, coyote, buffer, pulo
+  variável), fuga do abacaxi, pontuação.
+- `src/game3d/levels.ts` — as 10 fases originais com tema 3D próprio.
+- `src/game3d/music.ts` — trilha procedural por cenário (encantada/macabra/
+  chefe), padrão musical puro e testável + motor WebAudio com scheduler.
+- `src/game3d/skins.ts` — catálogo das skins de combate, desbloqueio por
+  progresso e persistência (puro e testável).
+- `src/components/Game3D.tsx` — cena Three.js: herói banana, abacaxi,
+  macacos, morcegos, chefe com coroa, árvores, sombras, câmera terceira
+  pessoa suave, HUD e controles de toque.
+
+O jogo 2D original continua no repositório (`src/game/`, `src/components/Game.tsx`);
+o `App.tsx` agora abre a versão 3D.
+
+## Rodar
+
+```bash
+npm install
+npm run dev    # http://localhost:3000
+npm run build
+npm run lint   # tsc --noEmit
+```
