@@ -54,9 +54,9 @@ export const MONSTERS: MonsterInfo[] = [
 ];
 
 export const BOSSES: MonsterInfo[] = [
-  M({ id: 'chefao-jacare-leao', name: 'Jacaré-Leão Gigante', emoji: '🦁', body: 'jacare', head: 'leao', bodyColor: '#14532d', headColor: '#b45309', accent: '#facc15', fromLevel: 5, hp: 10, score: 2500, scale: 2.3, centerY: 1.1, radius: 1.9, spawnLift: 0, speed: 1.8, move: 'boss-chase', boss: true, behavior: 'chefão da fase 5: persegue rugindo' }),
-  M({ id: 'chefao-aranha-morcego', name: 'Aranha-Morcego da Caverna', emoji: '🕸️', body: 'aranha', head: 'morcego', bodyColor: '#111827', headColor: '#4c1d95', accent: '#e879f9', fromLevel: 8, hp: 12, score: 3500, scale: 2.1, centerY: 0, radius: 1.8, spawnLift: 3.0, speed: 1.7, move: 'boss-fly', boss: true, behavior: 'chefão da fase 8: voa atrás da banana na caverna' }),
-  M({ id: 'chefao-gorila-abacaxi', name: 'Gorila Abacaxi Podre', emoji: '🍍', body: 'gorila', head: 'abacaxi-podre', bodyColor: '#27272a', headColor: '#65a30d', accent: '#a16207', fromLevel: 10, hp: 15, score: 5000, scale: 2.15, centerY: 2.4, radius: 1.8, spawnLift: 0, speed: 1.7, move: 'boss-chase', boss: true, behavior: 'batalha final: o Gorilla King virou abacaxi podre' }),
+  M({ id: 'chefao-jacare-leao', name: 'Jacaré-Leão Gigante', emoji: '🦁', body: 'jacare', head: 'leao', bodyColor: '#14532d', headColor: '#b45309', accent: '#facc15', fromLevel: 5, hp: 10, score: 2500, scale: 2.3, centerY: 0.55, radius: 2.4, spawnLift: 0, speed: 1.8, move: 'boss-chase', boss: true, behavior: 'chefão da fase 5: persegue rugindo' }),
+  M({ id: 'chefao-aranha-morcego', name: 'Aranha-Morcego da Caverna', emoji: '🕸️', body: 'aranha', head: 'morcego', bodyColor: '#1f2937', headColor: '#6d28d9', accent: '#e879f9', fromLevel: 8, hp: 12, score: 3500, scale: 2.1, centerY: 0, radius: 1.8, spawnLift: 3.0, speed: 1.7, move: 'boss-fly', boss: true, behavior: 'chefão da fase 8: voa atrás da banana na caverna' }),
+  M({ id: 'chefao-gorila-abacaxi', name: 'Gorila Abacaxi Podre', emoji: '🍍', body: 'gorila', head: 'abacaxi-podre', bodyColor: '#27272a', headColor: '#65a30d', accent: '#a16207', fromLevel: 10, hp: 15, score: 5000, scale: 2.15, centerY: 1.2, radius: 2.0, spawnLift: 0, speed: 1.7, move: 'boss-chase', boss: true, behavior: 'batalha final: o Gorilla King virou abacaxi podre' }),
 ];
 
 export function bossForLevel(level: number): MonsterInfo | undefined {

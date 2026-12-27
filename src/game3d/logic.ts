@@ -10,9 +10,9 @@ export interface Vec3 { x: number; y: number; z: number }
 export const WORLD = {
   scale: 1 / 80, // 1600px -> 20 unidades
   depth: 4.6, // profundidade jogável padrão das plataformas
-  gravity: -26,
+  gravity: -30,
   moveSpeed: 7.2,
-  jumpSpeed: 10.5,
+  jumpSpeed: 14.6, // altura ~3,55: vence degrau de 3,0 (fase 10)
   playerRadius: 0.42,
   playerHeight: 1.5,
 };
@@ -56,6 +56,18 @@ export function groundHeightAt(pos: Vec3, boxes: Box3D[], prevY: number): number
 export interface PlayerState { pos: Vec3; vel: Vec3; onGround: boolean; coyote: number; jumpBuffer: number }
 export interface InputState { x: number; z: number; jumpPressed: boolean; jumpHeld: boolean }
 
+// Fundo sólido da plataforma: o visual desce ~2,2 abaixo do topo (terra),
+// então a parede lateral bloqueia até aí — nada de atravessar.
+export function boxBottom(box: Box3D): number { return box.top - Math.max(box.h, 2.2); }
+
+function overlaps(pos: Vec3, box: Box3D): boolean {
+  const r = WORLD.playerRadius;
+  return Math.abs(pos.x - box.cx) < box.w / 2 + r &&
+    Math.abs(pos.z - box.cz) < box.d / 2 + r &&
+    pos.y < box.top - 0.32 && // pés quase no topo: sobe o degrau, não bloqueia
+    pos.y + WORLD.playerHeight > boxBottom(box);
+}
+
 export function stepPlayer(p: PlayerState, input: InputState, boxes: Box3D[], dt: number): PlayerState {
   const clamped = Math.min(dt, 1 / 30);
   const len = Math.hypot(input.x, input.z) || 1;
@@ -72,24 +84,39 @@ export function stepPlayer(p: PlayerState, input: InputState, boxes: Box3D[], dt
     p.coyote = 0;
     p.jumpBuffer = 0;
   }
-  // Pulo variável: soltar cedo corta a subida.
-  if (!input.jumpHeld && p.vel.y > 4) p.vel.y = Math.max(4, p.vel.y - 55 * clamped);
-
-  const prevY = p.pos.y;
+  if (!input.jumpHeld && p.vel.y > 5) p.vel.y = Math.max(5, p.vel.y - 65 * clamped);
   p.vel.y += WORLD.gravity * clamped;
+
+  const r = WORLD.playerRadius;
+  // Eixo X com colisão lateral (parede bloqueia)
+  const prevX = p.pos.x;
   p.pos.x += p.vel.x * clamped;
+  for (const box of boxes) if (overlaps(p.pos, box)) {
+    p.pos.x = prevX <= box.cx ? box.cx - box.w / 2 - r : box.cx + box.w / 2 + r;
+    p.vel.x = 0;
+  }
+  // Eixo Z idem
+  const prevZ = p.pos.z;
   p.pos.z += p.vel.z * clamped;
-  p.pos.y += p.vel.y * clamped;
+  for (const box of boxes) if (overlaps(p.pos, box)) {
+    p.pos.z = prevZ <= box.cz ? box.cz - box.d / 2 - r : box.cz + box.d / 2 + r;
+    p.vel.z = 0;
+  }
   p.pos.x = Math.max(-10.4, Math.min(10.4, p.pos.x));
   p.pos.z = Math.max(-4.4, Math.min(4.4, p.pos.z));
 
-  const ground = p.vel.y <= 0 ? groundHeightAt(p.pos, boxes, prevY) : null;
-  if (ground !== null && p.pos.y <= ground) {
-    p.pos.y = ground;
-    p.vel.y = 0;
-    p.onGround = true;
-  } else if (p.pos.y > (ground ?? -Infinity) + 0.02) {
-    p.onGround = false;
+  // Eixo Y: pouso por cima e batida de cabeça por baixo
+  const prevY = p.pos.y;
+  p.pos.y += p.vel.y * clamped;
+  p.onGround = false;
+  for (const box of boxes) {
+    if (!insideBox(p.pos, box)) continue;
+    if (p.vel.y <= 0 && prevY >= box.top - 0.35 && p.pos.y <= box.top) {
+      p.pos.y = box.top; p.vel.y = 0; p.onGround = true;
+    } else if (p.vel.y > 0 && prevY + WORLD.playerHeight <= boxBottom(box) + 0.05 &&
+               p.pos.y + WORLD.playerHeight > boxBottom(box)) {
+      p.pos.y = boxBottom(box) - WORLD.playerHeight; p.vel.y = 0;
+    }
   }
   return p;
 }

@@ -16,15 +16,43 @@ import {
   RARITY_COLOR, SKINS, isUnlocked, loadProgress, loadSkinId, newlyUnlocked,
   saveProgress, saveSkinId, skinById, type CombatSkin, type SkinProgress,
 } from '../game3d/skins';
+import { blog, bootStep, checkWebGL, markBooted, showFatal } from '../debug';
+import { bananaCenter, bananaColor, bananaRadius, ridgeFactor } from '../game3d/bananaShape';
+import { addAnimalRealism } from '../game3d/animalRealism';
+import { applyMonsterRealism, applyObjectRealism, isCachedMat } from '../game3d/realism';
+import { governorStep, initialTier, newGovernor, pixelRatioFor, shadowSizeFor, type QualityTier } from '../game3d/perf';
 
 type Status = 'idle' | 'countdown' | 'playing' | 'paused' | 'gameOver' | 'win' | 'stageClear';
 interface Hud { score: number; bananas: number; level: number; hp: number; bossHp?: number; bossName?: string; bossMax?: number; status: Status; message: string; countdown: number; introId: number; progress: SkinProgress; mode: GameMode; robotNear: boolean; sidePct: number }
 
-const mat = (color: string, rough = 0.85) => new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: 0.02 });
+// flatShading em tudo: um estilo low-poly só, coerente entre herói,
+// monstros, plataformas e cenário (antes cada objeto tinha um brilho).
+const mat = (color: string, rough = 0.85) => new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: 0.02, flatShading: true });
 function mesh(geo: THREE.BufferGeometry, color: string, x = 0, y = 0, z = 0) {
   const m = new THREE.Mesh(geo, mat(color));
-  m.position.set(x, y, z); m.castShadow = true; m.receiveShadow = true;
+  m.position.set(x, y, z); m.castShadow = false; m.receiveShadow = true;
   return m;
+}
+
+/** Personagem projeta sombra; cenário só recebe (passe de sombra barato). */
+function castAll<T extends THREE.Object3D>(g: T): T {
+  g.traverse((o) => {
+    if (o instanceof THREE.Mesh) {
+      const m = o.material as THREE.MeshStandardMaterial;
+      o.castShadow = !m.transparent && o.name !== 'blobShadow' && o.name !== 'aura' && o.name !== 'bossAura';
+    }
+  });
+  return g;
+}
+
+// Cache de partes animadas: getObjectByName varre a árvore inteira
+// (centenas de nós com o realismo) e era chamado ~30x por frame.
+const partCache = new WeakMap<THREE.Object3D, Map<string, THREE.Object3D | null>>();
+function part(g: THREE.Object3D, name: string): THREE.Object3D | null {
+  let map = partCache.get(g);
+  if (!map) { map = new Map(); partCache.set(g, map); }
+  if (!map.has(name)) map.set(name, g.getObjectByName(name) ?? null);
+  return map.get(name) ?? null;
 }
 
 function makeAccessory(skin: CombatSkin): THREE.Group {
@@ -32,34 +60,34 @@ function makeAccessory(skin: CombatSkin): THREE.Group {
   const c = skin.colors;
   switch (skin.accessory) {
     case 'bandana': {
-      const band = mesh(new THREE.TorusGeometry(0.34, 0.11, 8, 18), c.accent, 0.12, 1.62, 0);
+      const band = mesh(new THREE.TorusGeometry(0.34, 0.11, 8, 18), c.accent, 0.06, 1.76, 0);
       band.rotation.x = Math.PI / 2.4; g.add(band);
       for (const s of [-1, 1]) {
-        const tail = mesh(new THREE.BoxGeometry(0.5, 0.09, 0.16), c.accent, -0.32, 1.5, 0.14 * s);
+        const tail = mesh(new THREE.BoxGeometry(0.5, 0.09, 0.16), c.accent, -0.36, 1.64, 0.14 * s);
         tail.rotation.z = 0.5; tail.name = s < 0 ? 'tailL' : 'tailR'; g.add(tail);
       }
       break;
     }
     case 'helmet': {
-      const dome = mesh(new THREE.SphereGeometry(0.42, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2), c.accent, 0.08, 1.52, 0);
+      const dome = mesh(new THREE.SphereGeometry(0.42, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2), c.accent, 0.02, 1.68, 0);
       g.add(dome);
-      g.add(mesh(new THREE.CylinderGeometry(0.48, 0.5, 0.09, 16), c.limb, 0.08, 1.52, 0));
+      g.add(mesh(new THREE.CylinderGeometry(0.48, 0.5, 0.09, 16), c.limb, 0.02, 1.68, 0));
       break;
     }
     case 'pirate': {
-      const brim = mesh(new THREE.CylinderGeometry(0.55, 0.58, 0.08, 18), '#111827', 0.05, 1.72, 0);
+      const brim = mesh(new THREE.CylinderGeometry(0.55, 0.58, 0.08, 18), '#111827', 0.0, 1.88, 0);
       brim.scale.set(1, 1, 0.78); g.add(brim);
-      const top = mesh(new THREE.CylinderGeometry(0.3, 0.38, 0.34, 14), '#1f2937', 0.05, 1.9, 0);
+      const top = mesh(new THREE.CylinderGeometry(0.3, 0.38, 0.34, 14), '#1f2937', 0.0, 2.06, 0);
       g.add(top);
-      g.add(mesh(new THREE.SphereGeometry(0.11, 10, 10), '#f8fafc', 0.42, 1.9, 0));
+      g.add(mesh(new THREE.SphereGeometry(0.11, 10, 10), '#f8fafc', 0.37, 2.06, 0));
       break;
     }
     case 'visor': {
-      const visor = mesh(new THREE.BoxGeometry(0.18, 0.2, 0.62), c.accent, 0.42, 1.4, 0);
+      const visor = mesh(new THREE.BoxGeometry(0.18, 0.2, 0.62), c.accent, 0.5, 1.46, 0);
       (visor.material as THREE.MeshStandardMaterial).emissive = new THREE.Color(c.accent);
       g.add(visor);
-      g.add(mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.5, 6), c.limb, -0.05, 2.1, 0));
-      const tip = mesh(new THREE.SphereGeometry(0.08, 10, 10), c.accent, -0.05, 2.38, 0);
+      g.add(mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.5, 6), c.limb, -0.1, 2.24, 0));
+      const tip = mesh(new THREE.SphereGeometry(0.08, 10, 10), c.accent, -0.1, 2.52, 0);
       (tip.material as THREE.MeshStandardMaterial).emissive = new THREE.Color(c.accent);
       g.add(tip);
       break;
@@ -67,13 +95,13 @@ function makeAccessory(skin: CombatSkin): THREE.Group {
     case 'mohawk': {
       for (let i = 0; i < 6; i++) {
         const flame = mesh(new THREE.ConeGeometry(0.13 - i * 0.008, 0.62 - Math.abs(i - 2.5) * 0.07, 7),
-          i % 2 ? '#facc15' : '#ef4444', 0.34 - i * 0.13, 1.86 + Math.sin(i) * 0.04, 0);
+          i % 2 ? '#facc15' : '#ef4444', 0.3 - i * 0.13, 2.0 + Math.sin(i) * 0.04, 0);
         flame.rotation.z = 0.35 - i * 0.12; flame.name = `flame${i}`; g.add(flame);
       }
       break;
     }
     case 'hood': {
-      const hood = mesh(new THREE.ConeGeometry(0.5, 0.95, 14), c.accent, -0.02, 1.78, 0);
+      const hood = mesh(new THREE.ConeGeometry(0.5, 0.95, 14), c.accent, -0.06, 1.92, 0);
       hood.rotation.z = 0.18; g.add(hood);
       const cape = mesh(new THREE.ConeGeometry(0.52, 1.35, 12, 1, true), c.shoe, -0.22, 0.95, 0);
       (cape.material as THREE.MeshStandardMaterial).transparent = true;
@@ -82,12 +110,12 @@ function makeAccessory(skin: CombatSkin): THREE.Group {
       break;
     }
     case 'crown': {
-      g.add(mesh(new THREE.CylinderGeometry(0.36, 0.4, 0.24, 10), '#facc15', 0.02, 1.86, 0));
+      g.add(mesh(new THREE.CylinderGeometry(0.36, 0.4, 0.24, 10), '#facc15', -0.02, 2.02, 0));
       for (let i = 0; i < 6; i++) {
         const a = (i / 6) * Math.PI * 2;
-        g.add(mesh(new THREE.ConeGeometry(0.09, 0.3, 6), '#fde047', 0.02 + Math.cos(a) * 0.34, 2.1, Math.sin(a) * 0.34));
+        g.add(mesh(new THREE.ConeGeometry(0.09, 0.3, 6), '#fde047', -0.02 + Math.cos(a) * 0.34, 2.26, Math.sin(a) * 0.34));
       }
-      g.add(mesh(new THREE.SphereGeometry(0.09, 10, 10), '#dc2626', 0.4, 1.88, 0));
+      g.add(mesh(new THREE.SphereGeometry(0.09, 10, 10), '#dc2626', 0.36, 2.04, 0));
       break;
     }
     default: break;
@@ -95,42 +123,118 @@ function makeAccessory(skin: CombatSkin): THREE.Group {
   return g;
 }
 
+/**
+ * Geometria da casca: varredura ao longo da crescente com raio variável,
+ * seção de 5 quinas e cor por vértice (gradiente + vales + pintinhas).
+ * É isto que faz ler "banana" em vez de tubo amarelo.
+ */
+function bananaGeometry(baseColor: string, rings = 28, sides = 20): THREE.BufferGeometry {
+  const pos: number[] = []; const col: number[] = []; const idx: number[] = [];
+  for (let i = 0; i <= rings; i++) {
+    const t = i / rings;
+    const c = bananaCenter(t);
+    const r = bananaRadius(t);
+    for (let j = 0; j <= sides; j++) {
+      const a = (j / sides) * Math.PI * 2;
+      const rr = r * ridgeFactor(a);
+      // Seção levemente achatada nas costas (-x), barriga cheia na frente.
+      pos.push(c.x + Math.cos(a) * rr, c.y, Math.sin(a) * rr * 0.92);
+      const rgb = bananaColor(baseColor, t, a);
+      col.push(rgb[0], rgb[1], rgb[2]);
+    }
+  }
+  for (let i = 0; i < rings; i++) for (let j = 0; j < sides; j++) {
+    const a = i * (sides + 1) + j, b = a + sides + 1;
+    idx.push(a, b, a + 1, b, b + 1, a + 1);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 function makeBananaHero(skin: CombatSkin): THREE.Group {
   const g = new THREE.Group();
   const c = skin.colors;
-  const curve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0, 0.15, 0), new THREE.Vector3(0.34, 0.75, 0),
-    new THREE.Vector3(0.3, 1.35, 0), new THREE.Vector3(-0.05, 1.72, 0),
-  ]);
-  const body = mesh(new THREE.TubeGeometry(curve, 20, 0.3, 10), c.body);
-  if (skin.id === 'robo') (body.material as THREE.MeshStandardMaterial).metalness = 0.65;
+  const bodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62, metalness: 0.02, flatShading: true,
+    emissive: new THREE.Color(c.body), emissiveIntensity: 0.16 });
+  const body = new THREE.Mesh(bananaGeometry(c.body), bodyMat);
+  body.castShadow = true; body.receiveShadow = true; body.name = 'body';
+  if (skin.id === 'robo') bodyMat.metalness = 0.55;
   if (skin.id === 'fantasma') {
-    (body.material as THREE.MeshStandardMaterial).transparent = true;
-    (body.material as THREE.MeshStandardMaterial).opacity = 0.88;
-    (body.material as THREE.MeshStandardMaterial).emissive = new THREE.Color(c.accent);
-    (body.material as THREE.MeshStandardMaterial).emissiveIntensity = 0.35;
+    bodyMat.transparent = true; bodyMat.opacity = 0.9;
+    bodyMat.emissive = new THREE.Color(c.accent); bodyMat.emissiveIntensity = 0.3;
   }
   g.add(body);
-  // Cinto de combate + fivela da cor da skin.
-  const belt = mesh(new THREE.TorusGeometry(0.34, 0.09, 8, 18), c.accent, 0.3, 0.82, 0);
-  belt.rotation.x = Math.PI / 2.15; g.add(belt);
-  g.add(mesh(new THREE.BoxGeometry(0.12, 0.16, 0.2), c.shot, 0.62, 0.82, 0));
-  g.add(mesh(new THREE.CylinderGeometry(0.07, 0.1, 0.34, 8), skin.accessory === 'none' ? '#65a30d' : c.accent, -0.08, 1.86, 0));
-  for (const s of [-1, 1]) {
-    g.add(mesh(new THREE.SphereGeometry(0.085, 12, 12), '#111827', 0.34, 1.38, 0.16 * s));
-    const arm = mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.72, 8), c.limb, 0.05, 0.95, 0.42 * s);
-    arm.rotation.x = s * 0.9; arm.name = s < 0 ? 'armL' : 'armR'; g.add(arm);
-    // Luva de combate na ponta do braço.
-    g.add(mesh(new THREE.SphereGeometry(0.12, 10, 10), c.accent, 0.05, 0.72, 0.68 * s));
-    const leg = mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.5, 8), c.limb, 0.02, 0.18, 0.2 * s);
-    leg.name = s < 0 ? 'legL' : 'legR'; g.add(leg);
-    g.add(mesh(new THREE.SphereGeometry(0.13, 10, 10), c.shoe, 0.1, 0.02, 0.2 * s));
+  // Talo verde-marrom inclinado, com a ponta cortada clara.
+  const stem = mesh(new THREE.CylinderGeometry(0.075, 0.13, 0.42, 7), skin.accessory === 'none' ? '#4d7c0f' : c.accent, -0.02, 2.0, 0);
+  stem.rotation.z = 0.38; g.add(stem);
+  const stemTop = mesh(new THREE.CylinderGeometry(0.078, 0.078, 0.05, 7), '#d9f99d', -0.1, 2.19, 0);
+  stemTop.rotation.z = 0.38; g.add(stemTop);
+  // Collar de casca aberta: 3 abas dobradas para fora no topo, interior
+  // creme — o sinal visual mais forte de "banana" depois da crescente.
+  for (const [ang, tilt] of [[-1.15, 1.0], [0, 1.25], [1.15, 1.0]] as const) {
+    const flap = new THREE.Group();
+    flap.position.set(0.06, 1.8, 0);
+    flap.rotation.y = ang;
+    const outer = mesh(new THREE.ConeGeometry(0.15, 0.55, 6), c.body, 0.26, -0.2, 0);
+    outer.scale.set(1, 1, 0.42); outer.rotation.z = tilt;
+    const inner = mesh(new THREE.ConeGeometry(0.12, 0.48, 6), '#fef9c3', 0.29, -0.19, 0);
+    inner.scale.set(1, 1, 0.3); inner.rotation.z = tilt;
+    flap.add(outer, inner); g.add(flap);
   }
-  const smile = mesh(new THREE.TorusGeometry(0.14, 0.025, 8, 16, Math.PI), '#111827', 0.48, 1.18, 0);
+  // Rosto na barriga superior: olhos grandes com branco, pupila e brilho,
+  // bochechas e sorriso — legível de longe, no celular.
+  for (const s of [-1, 1]) {
+    const white = mesh(new THREE.SphereGeometry(0.115, 14, 12), '#ffffff', 0.47, 1.5, 0.17 * s);
+    white.scale.set(0.62, 1.15, 0.9); g.add(white);
+    g.add(mesh(new THREE.SphereGeometry(0.06, 10, 10), '#111827', 0.53, 1.52, 0.17 * s));
+    const glint = mesh(new THREE.SphereGeometry(0.022, 6, 6), '#ffffff', 0.575, 1.57, 0.145 * s);
+    glint.castShadow = false; g.add(glint);
+    const cheek = mesh(new THREE.SphereGeometry(0.075, 10, 8), '#fb923c', 0.5, 1.3, 0.27 * s);
+    cheek.scale.set(0.4, 0.7, 1); cheek.castShadow = false; g.add(cheek);
+    const brow = mesh(new THREE.BoxGeometry(0.05, 0.035, 0.16), '#713f12', 0.52, 1.68, 0.17 * s);
+    brow.rotation.x = s * 0.25; g.add(brow);
+  }
+  const smile = mesh(new THREE.TorusGeometry(0.13, 0.028, 8, 18, Math.PI), '#7c2d12', 0.56, 1.32, 0);
   smile.rotation.set(0, Math.PI / 2, Math.PI); g.add(smile);
+  // Cinto de combate seguindo a barriga.
+  const belt = mesh(new THREE.TorusGeometry(0.37, 0.085, 8, 22), c.accent, 0.36, 0.88, 0);
+  belt.rotation.x = Math.PI / 2; belt.scale.set(1, 0.94, 1); g.add(belt);
+  g.add(mesh(new THREE.BoxGeometry(0.1, 0.17, 0.22), c.shot, 0.72, 0.88, 0));
+  // Braços e pernas com pivô no ombro/quadril: o balanço da corrida
+  // gira em torno da articulação, não do centro da peça.
+  for (const s of [-1, 1]) {
+    const arm = new THREE.Group();
+    arm.name = s < 0 ? 'armL' : 'armR';
+    arm.position.set(0.28, 1.12, 0.34 * s);
+    const armMesh = mesh(new THREE.CapsuleGeometry(0.075, 0.42, 5, 9), c.limb, 0, -0.28, 0.1 * s);
+    armMesh.rotation.x = s * 0.35; arm.add(armMesh);
+    const glove = mesh(new THREE.SphereGeometry(0.135, 12, 10), c.accent, 0.02, -0.58, 0.2 * s);
+    glove.scale.set(1, 1.1, 1); arm.add(glove);
+    g.add(arm);
+    const leg = new THREE.Group();
+    leg.name = s < 0 ? 'legL' : 'legR';
+    leg.position.set(0.14, 0.54, 0.19 * s);
+    leg.add(mesh(new THREE.CapsuleGeometry(0.085, 0.24, 5, 9), c.limb, 0, -0.2, 0));
+    // Tênis alongado com sola branca e biqueira — pé, não bolinha.
+    const shoe = mesh(new THREE.BoxGeometry(0.42, 0.15, 0.2), c.shoe, 0.1, -0.42, 0);
+    leg.add(shoe);
+    leg.add(mesh(new THREE.BoxGeometry(0.46, 0.06, 0.23), '#f8fafc', 0.1, -0.51, 0));
+    const toe = mesh(new THREE.SphereGeometry(0.105, 10, 8), c.shoe, 0.31, -0.42, 0);
+    toe.scale.set(1, 0.72, 0.95); leg.add(toe);
+    g.add(leg);
+  }
   g.add(makeAccessory(skin));
+  // Sombra de contato: ancora o herói no chão mesmo com sombra suave.
+  const blob = new THREE.Mesh(new THREE.CircleGeometry(0.55, 24),
+    new THREE.MeshBasicMaterial({ color: '#052e16', transparent: true, opacity: 0.32, depthWrite: false }));
+  blob.rotation.x = -Math.PI / 2; blob.position.y = 0.03; blob.name = 'blobShadow';
+  g.add(blob);
   // Aura giratória no chão, cor da skin (lendárias brilham mais).
-  const aura = mesh(new THREE.TorusGeometry(0.62, 0.045, 8, 36), c.aura, 0, 0.06, 0);
+  const aura = mesh(new THREE.TorusGeometry(0.62, 0.045, 8, 36), c.aura, 0.1, 0.06, 0);
   aura.rotation.x = Math.PI / 2; aura.castShadow = false; aura.name = 'aura';
   (aura.material as THREE.MeshStandardMaterial).emissive = new THREE.Color(c.aura);
   (aura.material as THREE.MeshStandardMaterial).emissiveIntensity = skin.rarity === 'lendária' ? 1.4 : 0.7;
@@ -156,19 +260,67 @@ function makeShot(skin: CombatSkin): THREE.Mesh {
 
 function makePineapple(): THREE.Group {
   const g = new THREE.Group();
-  const body = mesh(new THREE.SphereGeometry(0.52, 18, 14), '#f59e0b', 0, 0.72, 0);
-  body.scale.set(1, 1.35, 1); g.add(body);
-  for (let i = 0; i < 7; i++) {
-    const leaf = mesh(new THREE.ConeGeometry(0.13, 0.85, 7), '#16a34a', Math.cos(i) * 0.18, 1.75, Math.sin(i) * 0.18);
-    leaf.rotation.set(Math.sin(i) * 0.55, 0, Math.cos(i) * 0.55); g.add(leaf);
+  // Corpo oval com padrão diamante: anéis inclinados cruzados sobre a
+  // casca dourada — antes era uma esfera lisa laranja.
+  const body = mesh(new THREE.SphereGeometry(0.52, 20, 16), '#f59e0b', 0, 0.74, 0);
+  body.scale.set(1, 1.32, 1); g.add(body);
+  for (let i = 0; i < 5; i++) {
+    const y = 0.34 + i * 0.21;
+    const r = 0.5 * Math.sqrt(Math.max(0.15, 1 - Math.pow((y - 0.74) / 0.7, 2)));
+    const ring = mesh(new THREE.TorusGeometry(r, 0.028, 6, 28), '#b45309', 0, y, 0);
+    ring.rotation.x = Math.PI / 2; ring.castShadow = false; g.add(ring);
   }
-  for (const s of [-1, 1]) g.add(mesh(new THREE.SphereGeometry(0.07, 10, 10), '#111827', 0.42, 0.95, 0.2 * s));
+  // Losangos da casca: pontinhos escuros em fileiras alternadas.
+  for (let row = 0; row < 5; row++) {
+    const y = 0.36 + row * 0.2;
+    const r = 0.5 * Math.sqrt(Math.max(0.15, 1 - Math.pow((y - 0.74) / 0.7, 2)));
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2 + (row % 2) * 0.31;
+      const dot = mesh(new THREE.SphereGeometry(0.045, 6, 6), '#92400e', Math.cos(a) * r, y, Math.sin(a) * r);
+      dot.castShadow = false; g.add(dot);
+    }
+  }
+  // Coroa em duas camadas de folhas.
+  for (let i = 0; i < 9; i++) {
+    const a = (i / 9) * Math.PI * 2;
+    const leaf = mesh(new THREE.ConeGeometry(0.13, 0.9, 6), i % 2 ? '#15803d' : '#16a34a',
+      Math.cos(a) * 0.2, 1.78, Math.sin(a) * 0.2);
+    leaf.rotation.set(Math.sin(a) * 0.6, 0, -Math.cos(a) * 0.6); leaf.scale.z = 0.45; g.add(leaf);
+  }
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2 + 0.4;
+    const leaf = mesh(new THREE.ConeGeometry(0.1, 0.75, 6), '#22c55e', Math.cos(a) * 0.09, 1.92, Math.sin(a) * 0.09);
+    leaf.rotation.set(Math.sin(a) * 0.3, 0, -Math.cos(a) * 0.3); leaf.scale.z = 0.45; g.add(leaf);
+  }
+  // Rosto travesso de quem foge: olhos grandes, sorriso de lado, bochechas.
+  for (const s of [-1, 1]) {
+    const white = mesh(new THREE.SphereGeometry(0.1, 12, 10), '#ffffff', 0.44, 0.98, 0.19 * s);
+    white.scale.set(0.6, 1.1, 0.9); g.add(white);
+    g.add(mesh(new THREE.SphereGeometry(0.052, 10, 10), '#111827', 0.5, 1.0, 0.19 * s));
+    const cheek = mesh(new THREE.SphereGeometry(0.07, 10, 8), '#f97316', 0.46, 0.8, 0.3 * s);
+    cheek.scale.set(0.4, 0.7, 1); cheek.castShadow = false; g.add(cheek);
+    const arm = mesh(new THREE.CapsuleGeometry(0.06, 0.3, 5, 8), '#b45309', 0, 0.72, 0.55 * s);
+    arm.rotation.x = s * 1.15; arm.name = s < 0 ? 'armL' : 'armR'; g.add(arm);
+    g.add(mesh(new THREE.BoxGeometry(0.34, 0.12, 0.17), '#7c2d12', 0.06, 0.06, 0.2 * s));
+  }
+  const smile = mesh(new THREE.TorusGeometry(0.11, 0.024, 8, 16, Math.PI), '#7c2d12', 0.52, 0.82, 0.04);
+  smile.rotation.set(0, Math.PI / 2, Math.PI); g.add(smile);
+  const blob = new THREE.Mesh(new THREE.CircleGeometry(0.5, 24),
+    new THREE.MeshBasicMaterial({ color: '#052e16', transparent: true, opacity: 0.3, depthWrite: false }));
+  blob.rotation.x = -Math.PI / 2; blob.position.y = 0.03; g.add(blob);
   return g;
 }
 
 // ---- Monstros híbridos: corpo de um animal + cabeça de outro ----
 function eyes(g: THREE.Group, x: number, y: number, spread: number, r = 0.06, color = '#111827') {
-  for (const sd of [-1, 1]) g.add(mesh(new THREE.SphereGeometry(r, 8, 8), color, x, y, spread * sd));
+  for (const sd of [-1, 1]) {
+    const white = mesh(new THREE.SphereGeometry(r * 1.55, 10, 8), '#ffffff', x - r * 0.4, y, spread * sd);
+    white.scale.x = 0.65; g.add(white);
+    const pupil = mesh(new THREE.SphereGeometry(r, 8, 8), color, x + r * 0.55, y, spread * sd);
+    (pupil.material as THREE.MeshStandardMaterial).emissive = new THREE.Color(color);
+    (pupil.material as THREE.MeshStandardMaterial).emissiveIntensity = 0.35;
+    g.add(pupil);
+  }
 }
 function legs4(g: THREE.Group, color: string, x1: number, x2: number, y: number, z: number, len = 0.45) {
   for (const x of [x1, x2]) for (const sd of [-1, 1]) {
@@ -224,7 +376,7 @@ function makeHead(info: MonsterInfo): THREE.Group {
       g.add(mesh(new THREE.SphereGeometry(0.36, 14, 10), c, 0.12, 0, 0));
       g.add(mesh(new THREE.SphereGeometry(0.2, 10, 8), '#fde68a', 0.4, -0.12, 0));
       eyes(g, 0.4, 0.12, 0.15, 0.055);
-      g.add(mesh(new THREE.ConeGeometry(0.08, 0.12, 6), '#7f1d1d', 0.58, -0.05, 0));
+      const nose = mesh(new THREE.ConeGeometry(0.09, 0.16, 6), '#7f1d1d', 0.58, -0.02, 0); nose.rotation.z = -Math.PI / 2; nose.scale.z = 1.4; g.add(nose);
       break;
     }
     case 'coruja': {
@@ -306,7 +458,10 @@ function makeHybrid(info: MonsterInfo): THREE.Group {
         const leg = mesh(new THREE.CylinderGeometry(0.045, 0.035, 1.15, 6), c, 0.42 - i * 0.3, -0.28, 0.72 * sd);
         leg.rotation.x = sd * 0.95; leg.rotation.z = 0.5 - i * 0.32; leg.name = sd < 0 ? 'armL' : 'armR'; g.add(leg);
       }
-      const thread = mesh(new THREE.CylinderGeometry(0.015, 0.015, 3.4, 4), '#e5e7eb', -0.2, 2.0, 0); thread.castShadow = false; g.add(thread);
+      if (info.move === 'hang') {
+        const thread = mesh(new THREE.CylinderGeometry(0.015, 0.015, 3.4, 4), '#e5e7eb', -0.2, 2.0, 0); thread.castShadow = false; g.add(thread);
+      }
+      if (info.head === 'morcego') wingPair(g, a, 0.3, 1.5);
       headAt = [0.68, 0.05, 0]; break;
     }
     case 'sapo': {
@@ -332,7 +487,6 @@ function makeHybrid(info: MonsterInfo): THREE.Group {
         arm.rotation.x = sd * 0.5; arm.name = sd < 0 ? 'armL' : 'armR'; g.add(arm);
         g.add(mesh(new THREE.CylinderGeometry(0.12, 0.1, 0.55, 8), c, 0, 0.25, 0.28 * sd));
       }
-      if (info.body === 'gorila') { const crown = mesh(new THREE.CylinderGeometry(0.34, 0.38, 0.2, 8), '#57534e', 0.1, 1.98, 0); crown.rotation.z = 0.35; g.add(crown); }
       headAt = [0.28, 1.55, 0]; break;
     }
     case 'onca': {
@@ -358,7 +512,17 @@ function makeHybrid(info: MonsterInfo): THREE.Group {
       legs4(g, c, 0.62, -0.62, 0.2, 0.5, 0.45); headAt = [1.18, 0.62, 0]; break;
     }
   }
+  const blob = new THREE.Mesh(new THREE.CircleGeometry(0.72, 24),
+    new THREE.MeshBasicMaterial({ color: '#052e16', transparent: true, opacity: 0.28, depthWrite: false }));
+  blob.rotation.x = -Math.PI / 2; blob.position.y = 0.04; blob.name = 'blobShadow';
+  g.add(blob);
+  const headScale: Partial<Record<MonsterInfo['head'], number>> = {
+    mosquito: 1.4, leao: 0.82, 'abacaxi-podre': 0.78, aranha: 1.15, larva: 1.1,
+  };
+  const collar = mesh(new THREE.TorusGeometry(0.3, 0.1, 8, 16), a, headAt[0] - 0.18, headAt[1] - 0.08, headAt[2]);
+  collar.rotation.y = Math.PI / 2; g.add(collar);
   const head = makeHead(info);
+  head.scale.setScalar(headScale[info.head] ?? 1);
   head.position.set(headAt[0], headAt[1], headAt[2]);
   head.name = 'head';
   g.add(head);
@@ -369,6 +533,13 @@ function makeHybrid(info: MonsterInfo): THREE.Group {
     (aura.material as THREE.MeshStandardMaterial).emissiveIntensity = 1.2;
     g.add(aura);
   }
+  // Animais mais reais: escamas/pelo/rosetas, olhos com íris e pupila,
+  // dentes, garras e asas com nervuras (teto de meshes por monstro).
+  addAnimalRealism(g, info);
+  // Superfícies reais: textura procedural por espécie (escama, pelo,
+  // casca, pele úmida) com relevo, sobre o detalhe anatômico acima.
+  applyMonsterRealism(g, info);
+  g.name = 'monster';
   g.scale.setScalar(info.scale);
   return g;
 }
@@ -401,9 +572,19 @@ function makeRobot(): THREE.Group {
 }
 
 function makeCollectible(): THREE.Group {
+  // Mini-banana de verdade (mesma casca do herói), não um arco de toro.
   const g = new THREE.Group();
-  const arc = mesh(new THREE.TorusGeometry(0.3, 0.1, 10, 18, Math.PI * 1.25), '#fde047');
-  arc.rotation.z = Math.PI * 0.85; g.add(arc);
+  const mini = new THREE.Mesh(bananaGeometry('#fde047', 18, 14),
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, flatShading: true,
+      emissive: new THREE.Color('#a16207'), emissiveIntensity: 0.35 }));
+  mini.castShadow = true;
+  mini.scale.setScalar(0.34);
+  mini.position.set(-0.12, -0.34, 0);
+  mini.rotation.z = 0.5;
+  g.add(mini);
+  const stem = mesh(new THREE.CylinderGeometry(0.03, 0.05, 0.16, 6), '#4d7c0f', -0.26, 0.36, 0);
+  stem.rotation.z = 0.9; g.add(stem);
+  g.name = 'pickup';
   return g;
 }
 
@@ -459,6 +640,12 @@ export default function Game3D() {
   // Introdução cinematográfica de abertura (pulável) + cartão de fase.
   const [bootIntro, setBootIntro] = useState(true);
   const [levelCard, setLevelCard] = useState(0);
+  // ?play=N entra direto na fase (smoke visual e link compartilhável).
+  useEffect(() => {
+    const play = Number(new URLSearchParams(window.location.search).get('play'));
+    if (play >= 1 && play <= 10) startGame(play);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => {
     if (!bootIntro) return;
     const t = window.setTimeout(() => setBootIntro(false), 3400);
@@ -513,26 +700,53 @@ export default function Game3D() {
 
   useEffect(() => {
     const mount = mountRef.current;
-    if (!mount) return;
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    bootStep('game:effect', { mount: !!mount, mountSize: mount ? [mount.clientWidth, mount.clientHeight] : null });
+    if (!mount) { showFatal('O jogo não montou na tela', 'Elemento de montagem não encontrado.'); return; }
+    const glInfo = checkWebGL();
+    if (!glInfo.hasGL) { showFatal('Seu aparelho não liberou o gráfico 3D (WebGL)', 'Tente outro navegador ou ative a aceleração de hardware.'); return; }
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    } catch (err) {
+      blog('warn', 'renderer:retry-sem-aa', String(err));
+      try { renderer = new THREE.WebGLRenderer({ antialias: false }); }
+      catch (err2) { showFatal('Não consegui iniciar o gráfico 3D', String((err2 as Error)?.message ?? err2)); return; }
+    }
+    bootStep('renderer:created', glInfo);
+    // Qualidade adaptativa: celular começa leve (pixelRatio/sombra
+    // menores) e o governador ajusta pelo FPS real — era o pixelRatio 2
+    // + sombra suave 2048 que deixava o jogo lento no aparelho.
+    const governor = newGovernor(initialTier({
+      width: window.innerWidth, dpr: window.devicePixelRatio || 1,
+      coarsePointer: window.matchMedia?.('(pointer: coarse)').matches ?? false,
+      cores: navigator.hardwareConcurrency,
+      memoryGb: (navigator as { deviceMemory?: number }).deviceMemory,
+    }));
+    renderer.setPixelRatio(pixelRatioFor(governor.tier, window.devicePixelRatio || 1));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
     mount.appendChild(renderer.domElement);
+    renderer.domElement.addEventListener('webglcontextlost', (e) => { e.preventDefault(); blog('error', 'webgl:context-lost'); showFatal('O gráfico 3D foi interrompido pelo aparelho', 'Toque em Recarregar para voltar ao jogo.'); });
+    renderer.domElement.addEventListener('webglcontextrestored', () => blog('info', 'webgl:context-restored'));
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 120);
-    const hemi = new THREE.HemisphereLight('#ffffff', '#14532d', 1.55); scene.add(hemi);
-    const sun = new THREE.DirectionalLight('#fff7cc', 2.4);
+    const hemi = new THREE.HemisphereLight('#e0f2fe', '#14532d', 1.25); scene.add(hemi);
+    const fill = new THREE.DirectionalLight('#bae6fd', 0.55);
+    fill.position.set(-9, 6, -8); scene.add(fill);
+    const sun = new THREE.DirectionalLight('#fff7cc', 2.6);
     sun.position.set(8, 16, 7); sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.mapSize.set(shadowSizeFor(governor.tier), shadowSizeFor(governor.tier));
+    sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.03;
     sun.shadow.camera.left = -16; sun.shadow.camera.right = 16;
     sun.shadow.camera.top = 16; sun.shadow.camera.bottom = -16;
     scene.add(sun);
 
     let world = new THREE.Group(); scene.add(world);
     let appliedSkinId = skinRef.current;
-    let hero = makeBananaHero(skinById(appliedSkinId)); scene.add(hero);
+    let hero = castAll(makeBananaHero(skinById(appliedSkinId))); scene.add(hero);
     let progress: SkinProgress = loadProgress();
     const bumpProgress = (patch: Partial<SkinProgress>): string => {
       const before = progress;
@@ -545,7 +759,7 @@ export default function Game3D() {
       const fresh = newlyUnlocked(before, progress);
       return fresh.length ? `🎉 Skin liberada: ${fresh.map((x) => `${x.emoji} ${x.name}`).join(', ')}!` : '';
     };
-    const pineapple = makePineapple(); scene.add(pineapple);
+    const pineapple = castAll(makePineapple()); scene.add(pineapple);
     // Chuva de folhas/confete 3D permanente: dá vida à introdução e ao jogo.
     const particleCount = 420;
     const particlePos = new Float32Array(particleCount * 3);
@@ -559,7 +773,7 @@ export default function Game3D() {
     const particleGeo = new THREE.BufferGeometry();
     particleGeo.setAttribute('position', new THREE.BufferAttribute(particlePos, 3));
     particleGeo.setAttribute('color', new THREE.BufferAttribute(particleCol, 3));
-    const particles = new THREE.Points(particleGeo, new THREE.PointsMaterial({ size: 0.16, vertexColors: true, transparent: true, opacity: 0.85, depthWrite: false }));
+    const particles = new THREE.Points(particleGeo, new THREE.PointsMaterial({ size: 0.09, vertexColors: true, transparent: true, opacity: 0.55, depthWrite: false }));
     scene.add(particles);
 
     let status: Status = 'idle';
@@ -571,6 +785,7 @@ export default function Game3D() {
     let enemies: Enemy3D[] = [];
     let pickups: Pickup[] = [];
     let shots: Shot[] = [];
+    const trailGeo = new THREE.SphereGeometry(0.09, 8, 8);
     let trail: TrailDot[] = [];
     let facing = new THREE.Vector2(1, 0);
     let yaw = 0;
@@ -578,7 +793,12 @@ export default function Game3D() {
     const targetPos: Vec3 = { x: 8.4, y: 0, z: 0 };
     let lastHud = ''; let lastMessage = '';
 
+    let lastEmitAt = 0;
     const emit = (message?: string) => {
+      // Sem mensagem nova, no máximo 10x/s: o HUD não precisa de 60
+      // re-renders por segundo e isso pesava no celular.
+      if (message === undefined && time - lastEmitAt < 0.1) return;
+      lastEmitAt = time;
       if (message !== undefined) lastMessage = message;
       const boss = enemies.find((e) => e.info.boss && e.alive);
       const next: Hud = { score, bananas, level, hp, bossHp: boss?.hp, bossName: boss ? `${boss.info.emoji} ${boss.info.name}` : undefined, bossMax: boss?.maxHp, status, message: lastMessage, countdown: status === 'countdown' ? Math.max(1, Math.ceil(introTimer / 0.45)) : 0, introId, progress, mode: modeRef.current, robotNear: robotNearRef.current, sidePct: Math.round(sideProgress(player.pos.x) * 50) * 2 };
@@ -591,37 +811,94 @@ export default function Game3D() {
       bumpProgress({ bestLevel: nextLevel });
       const info = LEVELS[level - 1];
       scene.background = new THREE.Color(info.sky);
-      scene.fog = new THREE.Fog(info.fog, 24, 58);
+      scene.fog = new THREE.Fog(info.sky, 30, 72);
       scene.remove(world);
-      world.traverse((o) => { if (o instanceof THREE.Mesh) { o.geometry.dispose(); (o.material as THREE.Material).dispose(); } });
+      world.traverse((o) => { if (o instanceof THREE.Mesh) { o.geometry.dispose(); if (!isCachedMat(o.material as THREE.Material)) (o.material as THREE.Material).dispose(); } });
       world = new THREE.Group(); scene.add(world);
       boxes = modeRef.current === 'plataforma' ? sideBoxes(boxesForLevel(info.platforms)) : boxesForLevel(info.platforms);
       enemies = []; pickups = []; shots = [];
 
-      // Chão distante + plataformas com topo de grama e laterais de terra/pedra.
-      const far = mesh(new THREE.CircleGeometry(34, 40), info.ground, 0, -2.4, -8);
+      // Chão distante, colinas e nuvens: fundo com profundidade, não vazio.
+      const far = mesh(new THREE.CircleGeometry(75, 40), info.ground, 0, -2.4, -8);
       far.rotation.x = -Math.PI / 2; far.castShadow = false; world.add(far);
-      for (const b of boxes) {
-        const base = mesh(new THREE.BoxGeometry(b.w, b.h + 1.4, b.d), info.platform, b.cx, b.top - (b.h + 1.4) / 2 + 0.18, b.cz);
-        world.add(base);
-        const top = mesh(new THREE.BoxGeometry(b.w + 0.12, 0.36, b.d + 0.12), level >= 6 ? info.accent : '#22c55e', b.cx, b.top - 0.18, b.cz);
-        world.add(top);
-      }
-      // Árvores, pedras e flores procedurais (determinísticas por fase).
       let seed = level * 9973;
       const rand = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-      for (let i = 0; i < 34; i++) {
-        const x = -15 + rand() * 30, z = -9 - rand() * 9, s = 0.8 + rand() * 1.5;
-        const tree = new THREE.Group();
-        tree.add(mesh(new THREE.CylinderGeometry(0.16, 0.24, 1.6, 7), '#713f12', 0, 0.8, 0));
-        tree.add(mesh(new THREE.ConeGeometry(1.05, 2.8, 8), level >= 8 ? '#365314' : '#15803d', 0, 2.7, 0));
-        tree.position.set(x, -2.2, z); tree.scale.setScalar(s); world.add(tree);
+      for (let i = 0; i < 7; i++) {
+        const hill = mesh(new THREE.SphereGeometry(3.2 + rand() * 2.6, 18, 12), level >= 8 ? '#365314' : '#16a34a',
+          -20 + i * 6.5 + rand() * 3, -4.2, -19 - rand() * 6);
+        hill.scale.y = 0.55; hill.castShadow = false; world.add(hill);
       }
-      for (let i = 0; i < 26; i++) {
+      for (let i = 0; i < 6; i++) {
+        const cloud = new THREE.Group();
+        const cx = -18 + rand() * 36, cy = 8.5 + rand() * 4;
+        for (let j = 0; j < 4; j++) {
+          const puff = new THREE.Mesh(new THREE.SphereGeometry(0.9 + rand() * 0.9, 14, 12),
+            new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.92 }));
+          puff.position.set(j * 1.15 - 1.7, rand() * 0.4, 0);
+          puff.scale.y = 0.55; cloud.add(puff);
+        }
+        cloud.position.set(cx, cy, -16 - rand() * 8); world.add(cloud);
+      }
+      // Plataformas: terra com estratos, topo de grama com borda clara e
+      // tufos — bloco de terra legível, não caixa chapada.
+      for (const b of boxes) {
+        const base = mesh(new THREE.BoxGeometry(b.w, b.h + 1.4, b.d), info.platform, b.cx, b.top - (b.h + 1.4) / 2 - 0.18, b.cz);
+        world.add(base);
+        for (let i = 0; i < 3; i++) {
+          const strata = mesh(new THREE.BoxGeometry(b.w + 0.04, 0.14, b.d + 0.04),
+            i % 2 ? '#4a3f2a' : '#5d4f35', b.cx, b.top - 0.55 - i * 0.42, b.cz);
+          strata.castShadow = false; world.add(strata);
+        }
+        const top = mesh(new THREE.BoxGeometry(b.w + 0.16, 0.36, b.d + 0.16), level >= 6 ? info.accent : '#15803d', b.cx, b.top - 0.18, b.cz);
+        world.add(top);
+        const lip = mesh(new THREE.BoxGeometry(b.w + 0.22, 0.12, 0.16), level >= 6 ? '#fde68a' : '#22c55e', b.cx, b.top - 0.06, b.cz + b.d / 2 + 0.05);
+        lip.castShadow = false; world.add(lip);
+        const tufts = Math.max(2, Math.floor(b.w / 1.6));
+        for (let i = 0; i < tufts; i++) {
+          const tuft = mesh(new THREE.ConeGeometry(0.11, 0.34, 5), i % 2 ? '#16a34a' : '#22c55e',
+            b.cx + (rand() - 0.5) * Math.max(1, b.w - 0.8), b.top + 0.16, b.cz + (rand() - 0.5) * (b.d - 0.7));
+          tuft.rotation.z = (rand() - 0.5) * 0.5; tuft.castShadow = false; world.add(tuft);
+        }
+      }
+      // Selva: palmeiras de bananeira e copas redondas (antes: pinheiros
+      // de Natal em cone, que não combinavam com o tema).
+      for (let i = 0; i < 18; i++) {
+        const x = -17 + rand() * 34, z = -10.5 - rand() * 7, sc = 0.75 + rand() * 0.65;
+        const tree = new THREE.Group();
+        const trunk = mesh(new THREE.CylinderGeometry(0.14, 0.26, 2.4, 7), '#713f12', 0, 1.2, 0);
+        trunk.rotation.z = (rand() - 0.5) * 0.22; tree.add(trunk);
+        if (i % 2 === 0) {
+          for (let j = 0; j < 7; j++) {
+            const a = (j / 7) * Math.PI * 2;
+            const frond = mesh(new THREE.ConeGeometry(0.3, 2.1, 5), j % 2 ? '#15803d' : '#16a34a',
+              Math.cos(a) * 0.95, 2.75, Math.sin(a) * 0.95);
+            frond.rotation.set(Math.sin(a) * 1.15, 0, -Math.cos(a) * 1.15);
+            frond.scale.z = 0.32; tree.add(frond);
+          }
+          tree.add(mesh(new THREE.SphereGeometry(0.22, 10, 8), '#facc15', 0.25, 2.25, 0.15));
+        } else {
+          for (let j = 0; j < 4; j++) {
+            const blob = mesh(new THREE.SphereGeometry(0.95 - j * 0.14, 12, 10),
+              ['#15803d', '#16a34a', '#166534', '#22c55e'][j],
+              (rand() - 0.5) * 1.1, 2.7 + j * 0.42, (rand() - 0.5) * 1.1);
+            tree.add(blob);
+          }
+        }
+        tree.position.set(x, -2.4, z); tree.scale.setScalar(sc); world.add(tree);
+      }
+      for (let i = 0; i < 8; i++) {
+        const rock = mesh(new THREE.DodecahedronGeometry(0.28 + rand() * 0.4, 0), '#78716c',
+          -14 + rand() * 28, -2.15, -6.5 - rand() * 4);
+        rock.rotation.set(rand() * 3, rand() * 3, rand() * 3); world.add(rock);
+      }
+      for (let i = 0; i < 14; i++) {
         const b = boxes[Math.floor(rand() * boxes.length)];
-        const flower = mesh(new THREE.SphereGeometry(0.09, 8, 8), ['#f472b6', '#facc15', '#ffffff'][i % 3],
-          b.cx + (rand() - 0.5) * Math.max(1, b.w - 1), b.top + 0.12, b.cz + (rand() - 0.5) * 3.6);
-        world.add(flower);
+        const fx = b.cx + (rand() - 0.5) * Math.max(1, b.w - 1);
+        const fz = b.cz + (rand() - 0.5) * Math.max(0.6, b.d - 0.9);
+        const stemF = mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.3, 5), '#15803d', fx, b.top + 0.15, fz);
+        stemF.castShadow = false; world.add(stemF);
+        const headF = mesh(new THREE.SphereGeometry(0.11, 8, 8), ['#f472b6', '#facc15', '#ffffff'][i % 3], fx, b.top + 0.34, fz);
+        headF.scale.y = 0.75; headF.castShadow = false; world.add(headF);
       }
       // Bananas coletáveis sobre as plataformas.
       for (const b of boxes) {
@@ -636,7 +913,7 @@ export default function Game3D() {
       const roster = rosterForLevel(level, enemyCountForLevel(level) + (bossForLevel(level) && level < 10 ? 1 : 0));
       roster.forEach((info, i) => {
         const b = boxes[1 + (i % Math.max(1, boxes.length - 1))] || boxes[0];
-        const group = makeHybrid(info);
+        const group = castAll(makeHybrid(info));
         const pos = info.boss
           ? { x: 5.5, y: info.spawnLift, z: 0 }
           : { x: Math.max(-8, Math.min(8.5, b.cx + (rand() - 0.5) * Math.max(1, b.w - 2))), y: b.top + info.spawnLift, z: b.cz };
@@ -650,7 +927,7 @@ export default function Game3D() {
       world.add(mesh(new THREE.SphereGeometry(0.16, 12, 12), '#f472b6', FLAG_X, 3.5, 0));
       robotGroup = null; robotPos = null; robotNearRef.current = false;
       if (robotInLevel(level)) {
-        robotGroup = makeRobot();
+        robotGroup = castAll(makeRobot());
         robotPos = { x: ROBOT_X, y: 0, z: modeRef.current === 'plataforma' ? 0 : 1.9 };
         robotGroup.position.set(robotPos.x, robotPos.y, robotPos.z);
         world.add(robotGroup);
@@ -658,6 +935,18 @@ export default function Game3D() {
       player.pos = { x: -8.6, y: 0, z: 0 }; player.vel = { x: 0, y: 0, z: 0 }; player.onGround = true;
       targetPos.x = 8.4; targetPos.y = 0; targetPos.z = 0;
       pineapple.visible = level < 10;
+      // Objetos reais: grama/terra nas plataformas, casca nos troncos,
+      // folha nas copas, pedra nas rochas, tecido na bandeira, metal
+      // no mastro e no robô (monstros e coletáveis ficam de fora).
+      applyObjectRealism(world);
+      // Cenário parado não recalcula matriz todo frame (monstros,
+      // coletáveis, robô e bandeira continuam animando).
+      const freezeWalk = (o: THREE.Object3D, animated: boolean) => {
+        const nowAnimated = animated || o.name === 'monster' || o.name === 'pickup' || o === robotGroup || o.name === 'goalFlag';
+        if (!nowAnimated) { o.updateMatrix(); o.matrixAutoUpdate = false; }
+        for (const child of o.children) freezeWalk(child, nowAnimated);
+      };
+      freezeWalk(world, false);
       hp = Math.min(3, hp + 1);
       emit(`${info.name} — ${info.subtitle}`);
     }
@@ -683,7 +972,21 @@ export default function Game3D() {
       renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
     };
     resize(); window.addEventListener('resize', resize);
-    buildStage(1); status = 'idle'; emit();
+    const applyTier = (tier: QualityTier) => {
+      renderer.setPixelRatio(pixelRatioFor(tier, window.devicePixelRatio || 1));
+      const size = shadowSizeFor(tier);
+      if (sun.shadow.mapSize.x !== size) {
+        sun.shadow.mapSize.set(size, size);
+        sun.shadow.map?.dispose();
+        sun.shadow.map = null;
+      }
+      resize();
+      blog('info', 'perf:tier', { tier });
+    };
+    blog('info', 'canvas:size', { mount: [mount.clientWidth, mount.clientHeight], window: [innerWidth, innerHeight] });
+    try { buildStage(1); } catch (err) { showFatal('Falha ao montar a fase 1', String((err as Error)?.stack ?? err).slice(0, 800)); return; }
+    bootStep('stage:built');
+    status = 'idle'; emit();
 
     let dragging = false, lastPointerX = 0;
     const onPointerDown = (e: PointerEvent) => { dragging = true; lastPointerX = e.clientX; };
@@ -694,10 +997,17 @@ export default function Game3D() {
     window.addEventListener('pointerup', onPointerUp);
 
     const clock = new THREE.Clock();
-    let raf = 0;
+    let raf = 0; let frameCount = 0;
     const animate = () => {
       raf = requestAnimationFrame(animate);
-      const dt = Math.min(clock.getDelta(), 0.05);
+      const rawDt = clock.getDelta();
+      const dt = Math.min(rawDt, 0.05);
+      frameCount += 1;
+      const tierChange = governorStep(governor, rawDt * 1000, dt);
+      if (tierChange !== null) applyTier(tierChange);
+      // Nível leve: sombra atualiza em frames alternados (metade do custo).
+      renderer.shadowMap.autoUpdate = governor.tier > 0;
+      if (governor.tier === 0) renderer.shadowMap.needsUpdate = frameCount % 2 === 0;
       time += dt;
       if (commandRef.current.start) { const l = commandRef.current.start; commandRef.current.start = undefined; start(l); }
       if (commandRef.current.pause) { commandRef.current.pause = false; if (status === 'playing') status = 'paused'; else if (status === 'paused') status = 'playing'; emit(); }
@@ -713,13 +1023,14 @@ export default function Game3D() {
       }
       if (status === 'countdown') {
         introTimer -= dt;
-        yaw += dt * 0.85; // varredura cinematográfica até alinhar atrás do herói
+        yaw += dt * (0.9 / 1.35); // varredura cinematográfica até alinhar atrás do herói
         emit();
         if (introTimer <= 0) { status = 'playing'; yaw = 0; emit('VAI! Capture o abacaxi!'); }
       }
       // Partículas caem e giram sempre (introdução e jogo).
       particles.rotation.y = time * 0.03;
       particles.position.y = -((time * 0.55) % 3);
+      particles.visible = status !== 'playing' && status !== 'paused';
 
       if (status === 'playing' && !freezeRef.current) {
         const k = keysRef.current;
@@ -750,13 +1061,17 @@ export default function Game3D() {
         for (const shot of shots) {
           shot.life -= dt;
           shot.mesh.rotation.x += dt * 14; shot.mesh.rotation.y += dt * 11;
-          // Rastro luminoso da skin atrás do projétil.
-          const dot = mesh(new THREE.SphereGeometry(0.09, 8, 8), skinById(appliedSkinId).colors.trail,
-            shot.mesh.position.x, shot.mesh.position.y, shot.mesh.position.z);
-          dot.castShadow = false;
-          (dot.material as THREE.MeshStandardMaterial).transparent = true;
-          (dot.material as THREE.MeshStandardMaterial).emissive = new THREE.Color(skinById(appliedSkinId).colors.trail);
-          world.add(dot); trail.push({ mesh: dot, life: 0.32 });
+          // Rastro luminoso da skin: geometria compartilhada e um ponto
+          // a cada 2 frames (antes: geometria+material novos por frame,
+          // nunca descartados — vazamento e GC no meio do jogo).
+          if (frameCount % 2 === 0) {
+            const dot = mesh(trailGeo, skinById(appliedSkinId).colors.trail,
+              shot.mesh.position.x, shot.mesh.position.y, shot.mesh.position.z);
+            dot.castShadow = false; dot.receiveShadow = false;
+            (dot.material as THREE.MeshStandardMaterial).transparent = true;
+            (dot.material as THREE.MeshStandardMaterial).emissive = new THREE.Color(skinById(appliedSkinId).colors.trail);
+            world.add(dot); trail.push({ mesh: dot, life: 0.32 });
+          }
           shot.mesh.position.x += shot.vel.x * dt;
           shot.mesh.position.y += shot.vel.y * dt;
           shot.mesh.position.z += shot.vel.z * dt;
@@ -775,14 +1090,14 @@ export default function Game3D() {
               } else emit(`${e.info.emoji} ${e.info.name} atingido! HP ${e.hp}/${e.maxHp}`);
             }
           }
-          if (shot.life <= 0) world.remove(shot.mesh);
+          if (shot.life <= 0) { world.remove(shot.mesh); shot.mesh.geometry.dispose(); (shot.mesh.material as THREE.Material).dispose(); }
         }
         shots = shots.filter((s) => s.life > 0);
         for (const t of trail) {
           t.life -= dt;
           t.mesh.scale.setScalar(Math.max(0.05, t.life / 0.32));
           (t.mesh.material as THREE.MeshStandardMaterial).opacity = Math.max(0, t.life / 0.32) * 0.8;
-          if (t.life <= 0) world.remove(t.mesh);
+          if (t.life <= 0) { world.remove(t.mesh); (t.mesh.material as THREE.Material).dispose(); }
         }
         trail = trail.filter((t) => t.life > 0);
 
@@ -820,19 +1135,19 @@ export default function Game3D() {
           if (mv === 'hang') e.pos.y = e.baseY - 1.15 + Math.sin(time * 1.7 + e.phase) * 1.05; // sobe e desce no fio
           if (mv === 'hop') e.pos.y = e.baseY + Math.abs(Math.sin(time * 4.2 + e.phase)) * 0.85;
           e.group.position.set(e.pos.x, e.pos.y, e.pos.z);
-          e.group.rotation.y = e.dir > 0 ? 0 : Math.PI;
+          e.group.rotation.y = e.dir > 0 ? -0.38 : Math.PI + 0.38;
           const swing = Math.sin(time * 9 + e.phase) * 0.55;
-          const armL = e.group.getObjectByName('armL'), armR = e.group.getObjectByName('armR');
+          const armL = part(e.group, 'armL'), armR = part(e.group, 'armR');
           if (armL) armL.rotation.z = swing;
           if (armR) armR.rotation.z = -swing;
-          const wingL = e.group.getObjectByName('wingL'), wingR = e.group.getObjectByName('wingR');
+          const wingL = part(e.group, 'wingL'), wingR = part(e.group, 'wingR');
           if (wingL) wingL.rotation.y = Math.sin(time * 20 + e.phase) * 0.55;
           if (wingR) wingR.rotation.y = -Math.sin(time * 20 + e.phase) * 0.55;
-          const tail = e.group.getObjectByName('tail');
+          const tail = part(e.group, 'tail');
           if (tail) tail.rotation.y = Math.sin(time * 7 + e.phase) * 0.4;
-          const head = e.group.getObjectByName('head');
+          const head = part(e.group, 'head');
           if (head && e.info.head === 'coruja') head.rotation.y = Math.sin(time * 2.2 + e.phase) * 0.9;
-          const aura = e.group.getObjectByName('bossAura');
+          const aura = part(e.group, 'bossAura');
           if (aura) { aura.rotation.z = time * 2.8; const pu = 1 + Math.sin(time * 5 + e.phase) * 0.12; aura.scale.set(pu, pu, 1); }
           const center = { x: e.pos.x, y: e.pos.y + e.info.centerY * e.info.scale, z: e.pos.z };
           const d = distance3D({ x: player.pos.x, y: player.pos.y + 0.8, z: player.pos.z }, center);
@@ -853,7 +1168,10 @@ export default function Game3D() {
           fleeStep(targetPos, player.pos, dt, 3.1 + level * 0.12);
           if (modeRef.current === 'plataforma') { targetPos.z = 0; targetPos.x = Math.max(7.6, Math.min(8.9, targetPos.x)); }
           pineapple.position.set(targetPos.x, targetPos.y + Math.abs(Math.sin(time * 7)) * 0.22, targetPos.z);
-          pineapple.rotation.y += dt * 2.2;
+          pineapple.rotation.y = player.pos.x < targetPos.x ? -0.4 : Math.PI + 0.4;
+          const pArmL = part(pineapple, 'armL'), pArmR = part(pineapple, 'armR');
+          if (pArmL) pArmL.rotation.z = Math.sin(time * 11) * 0.7;
+          if (pArmR) pArmR.rotation.z = -Math.sin(time * 11) * 0.7;
           if (distance3D({ x: player.pos.x, y: player.pos.y + 0.7, z: player.pos.z }, { x: targetPos.x, y: 0.8, z: targetPos.z }) < 1.05) {
             score += scoreFor('catch') + scoreFor('stage');
             status = 'stageClear'; stageTimer = 1.6;
@@ -868,33 +1186,33 @@ export default function Game3D() {
         const pos = hero.position.clone(), rot = hero.rotation.y;
         scene.remove(hero);
         hero.traverse((o) => { if (o instanceof THREE.Mesh) { o.geometry.dispose(); (o.material as THREE.Material).dispose(); } });
-        hero = makeBananaHero(skinById(appliedSkinId));
+        hero = castAll(makeBananaHero(skinById(appliedSkinId)));
         hero.position.copy(pos); hero.rotation.y = rot;
         scene.add(hero);
       }
-      const aura = hero.getObjectByName('aura');
+      const aura = part(hero, 'aura');
       if (aura) { aura.rotation.z = time * 2.4; const pulse = 1 + Math.sin(time * 5) * 0.1; aura.scale.set(pulse, pulse, 1); }
       for (let i = 0; i < 6; i++) {
-        const flame = hero.getObjectByName(`flame${i}`);
+        const flame = part(hero, `flame${i}`);
         if (flame) flame.scale.y = 1 + Math.sin(time * 16 + i * 1.7) * 0.28;
       }
-      const cape = hero.getObjectByName('cape');
+      const cape = part(hero, 'cape');
       if (cape) cape.rotation.x = Math.sin(time * 4) * 0.12;
 
       // Robô lunar: flutua, acena e chama para conversar quando a banana chega perto.
       if (robotGroup && robotPos) {
         robotGroup.position.y = robotPos.y + Math.abs(Math.sin(time * 2.4)) * 0.16;
         robotGroup.rotation.y = player.pos.x >= robotPos.x ? Math.PI / 2 : -Math.PI / 2;
-        const wave = robotGroup.getObjectByName('robotArmR');
+        const wave = part(robotGroup, 'robotArmR');
         if (wave) wave.rotation.z = -2.2 + Math.sin(time * 7) * 0.55;
-        const ring = robotGroup.getObjectByName('robotRing');
+        const ring = part(robotGroup, 'robotRing');
         if (ring) { const pu = 1 + Math.sin(time * 4) * 0.16; ring.scale.set(pu, pu, 1); }
-        const bulb = robotGroup.getObjectByName('robotBulb');
+        const bulb = part(robotGroup, 'robotBulb');
         if (bulb) bulb.scale.setScalar(1 + Math.sin(time * 6) * 0.25);
         const near = status === 'playing' && Math.abs(player.pos.x - robotPos.x) < 2.1 && Math.abs(player.pos.z - robotPos.z) < 2.1;
         if (near !== robotNearRef.current) { robotNearRef.current = near; emit(); }
       }
-      const goalFlag = world.getObjectByName('goalFlag');
+      const goalFlag = part(world, 'goalFlag');
       if (goalFlag) goalFlag.rotation.y = Math.sin(time * 5) * 0.28;
       if (status === 'playing') emit();
       // Animação do herói: corrida, pulo e piscada ao tomar dano.
@@ -902,12 +1220,22 @@ export default function Game3D() {
       hero.rotation.y = Math.atan2(facing.x, facing.y) - Math.PI / 2;
       const moving = Math.hypot(player.vel.x, player.vel.z) > 0.4 && status === 'playing';
       const swing = moving ? Math.sin(time * 13) * 0.8 : 0;
-      const armL = hero.getObjectByName('armL'), armR = hero.getObjectByName('armR');
-      const legL = hero.getObjectByName('legL'), legR = hero.getObjectByName('legR');
+      const armL = part(hero, 'armL'), armR = part(hero, 'armR');
+      const legL = part(hero, 'legL'), legR = part(hero, 'legR');
       if (armL) armL.rotation.z = swing;
       if (armR) armR.rotation.z = -swing;
       if (legL) legL.rotation.z = -swing * 0.8;
       if (legR) legR.rotation.z = swing * 0.8;
+      const airStretch = player.onGround ? 1 : 1 + Math.min(0.16, Math.abs(player.vel.y) * 0.012);
+      const runBob = moving && player.onGround ? 1 + Math.sin(time * 26) * 0.035 : 1;
+      hero.scale.set(2 - airStretch, airStretch * runBob, 1);
+      hero.rotation.x = moving ? Math.sin(time * 13) * 0.045 : 0;
+      const heroBlob = part(hero, 'blobShadow');
+      if (heroBlob) {
+        heroBlob.position.y = -player.pos.y + 0.03;
+        const shrink = Math.max(0.45, 1 - player.pos.y * 0.09);
+        heroBlob.scale.set(shrink, shrink, 1);
+      }
       hero.visible = invuln <= 0 || Math.floor(time * 14) % 2 === 0;
       if (status === 'idle') {
         // Encenação da introdução: herói persegue o abacaxi em círculo no palco.
@@ -931,22 +1259,26 @@ export default function Game3D() {
         const a = time * 0.22;
         camera.position.lerp(new THREE.Vector3(Math.sin(a) * 12.5, 5.4 + Math.sin(time * 0.5) * 1.1, Math.cos(a) * 12.5), 0.045);
         camera.lookAt(0, 1.1, 0);
-      } else if (modeRef.current === 'plataforma' && status !== 'countdown') {
+      } else if (modeRef.current === 'plataforma') {
         // Câmera lateral clássica: acompanha a banana da esquerda para a direita.
-        const camX = Math.max(-6.4, Math.min(7.2, player.pos.x + 1.6));
-        camera.position.lerp(new THREE.Vector3(camX, 4.1 + player.pos.y * 0.25, 13.2), 0.08);
-        camera.lookAt(camX, 1.7, 0);
+        const camX = Math.max(-7.6, Math.min(7.4, player.pos.x + 1.2));
+        const aspect = camera.aspect || 1;
+        const camZ = (aspect < 1 ? 10.6 + (1 - aspect) * 9 : 10.6) + (status === 'countdown' ? 2.6 : 0);
+        const lookY = 1.55 + player.pos.y * 0.45;
+        camera.position.lerp(new THREE.Vector3(camX, 3.7 + player.pos.y * 0.45, camZ), 1 - Math.exp(-dt * 6));
+        camera.lookAt(camX, lookY, 0);
       } else {
         const camTarget = new THREE.Vector3(player.pos.x, player.pos.y + 1.3, player.pos.z);
         const desired = new THREE.Vector3(
-          player.pos.x - Math.sin(yaw) * 2.2,
+          player.pos.x - Math.sin(yaw) * 11.5,
           player.pos.y + 7.6,
           player.pos.z + Math.cos(yaw) * 11.5,
         );
         camera.position.lerp(desired, status === 'countdown' ? 0.12 : 0.07);
         camera.lookAt(camTarget);
       }
-      renderer.render(scene, camera);
+      try { renderer.render(scene, camera); markBooted(); }
+      catch (err) { if (!(animate as any)._renderErr) { (animate as any)._renderErr = true; blog('error', 'render:failed', String((err as Error)?.stack ?? err).slice(0, 800)); showFatal('Falha ao desenhar o jogo', String((err as Error)?.message ?? err)); } }
     };
     animate();
 
@@ -969,18 +1301,23 @@ export default function Game3D() {
       window.removeEventListener('keyup', up);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
-      renderer.dispose();
-      mount.removeChild(renderer.domElement);
+      try { renderer.dispose(); renderer.forceContextLoss(); } catch { /* cleanup */ }
+      if (renderer.domElement.parentElement === mount) mount.removeChild(renderer.domElement);
     };
   }, []);
 
-  const press = (patch: Partial<typeof touchRef.current>) => ({
-    onPointerDown: (e: ReactPointerEvent) => { e.preventDefault(); Object.assign(touchRef.current, patch); },
-    onPointerUp: () => { touchRef.current = { x: 0, z: 0, jump: false, fire: false }; },
-    onPointerCancel: () => { touchRef.current = { x: 0, z: 0, jump: false, fire: false }; },
-    onPointerLeave: () => { touchRef.current = { x: 0, z: 0, jump: false, fire: false }; },
-  });
-  const btn = 'pointer-events-auto flex h-16 w-16 items-center justify-center rounded-2xl border border-white/25 bg-black/45 text-2xl font-black text-white backdrop-blur active:scale-90 touch-none select-none';
+  // Soltar um botão só limpa a tecla dele (multitoque: andar + pular juntos).
+  const press = (patch: Partial<typeof touchRef.current>) => {
+    const release = () => {
+      const t = touchRef.current as Record<string, unknown>;
+      for (const [k, v] of Object.entries(patch)) if (t[k] === v) t[k] = typeof v === 'boolean' ? false : 0;
+    };
+    return {
+      onPointerDown: (e: ReactPointerEvent) => { e.preventDefault(); Object.assign(touchRef.current, patch); },
+      onPointerUp: release, onPointerCancel: release, onPointerLeave: release,
+    };
+  };
+  const btn = 'pointer-events-auto flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-white/25 bg-black/45 text-xl font-black text-white backdrop-blur active:scale-90 touch-none select-none';
 
   return (
     <div className="relative h-dvh min-h-dvh w-full overflow-hidden bg-emerald-950 select-none">
@@ -1059,18 +1396,18 @@ export default function Game3D() {
 
       {/* HUD */}
       <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-3 p-4 text-white">
-        <div className="rounded-2xl bg-black/45 px-4 py-2 backdrop-blur">
-          <div className="text-[10px] font-black uppercase tracking-[0.3em] text-emerald-300">Banana Chase 3D · Fase {hud.level}/10</div>
+        <div className="rounded-2xl bg-black/60 px-4 py-2">
+          <div className="text-[10px] font-black uppercase tracking-[0.18em] text-emerald-300">🍌 Fase {hud.level}/10</div>
           <div className="text-2xl font-black tabular-nums">{String(hud.score).padStart(6, '0')}</div>
         </div>
-        <div className="rounded-2xl bg-black/45 px-4 py-2 text-right backdrop-blur">
+        <div className="rounded-2xl bg-black/60 px-4 py-2 text-right">
           <div className="text-xl">{'❤️'.repeat(Math.max(0, hud.hp))}{'🖤'.repeat(Math.max(0, 3 - hud.hp))}</div>
-          <div className="text-sm font-bold text-yellow-300">🍌 {hud.bananas} · {skinById(skinId).emoji} {skinById(skinId).name}</div>
-          {hud.bossHp !== undefined && <div className="text-sm font-black text-red-300">{hud.bossName} HP {hud.bossHp}/{hud.bossMax}</div>}
+          <div className="text-sm font-bold text-yellow-300">🍌 {hud.bananas}<span className="hidden sm:inline"> · {skinById(skinId).emoji} {skinById(skinId).name}</span></div>
+          {hud.bossHp !== undefined && <div className="text-xs font-black text-red-300 sm:text-sm">{hud.bossName} {hud.bossHp}/{hud.bossMax}</div>}
         </div>
       </div>
       {hud.message && hud.status === 'playing' && (
-        <div className="pointer-events-none absolute left-1/2 top-24 z-20 -translate-x-1/2 rounded-full bg-black/55 px-4 py-1.5 text-sm font-bold text-white backdrop-blur">{hud.message}</div>
+        <div className="pointer-events-none absolute left-1/2 top-36 z-20 -translate-x-1/2 rounded-full bg-black/65 px-4 py-1.5 text-sm font-bold text-white">{hud.message}</div>
       )}
       {hud.mode === 'plataforma' && hud.status === 'playing' && (
         <div className="pointer-events-none absolute inset-x-0 top-[5.5rem] z-20 mx-auto w-[min(34rem,80vw)]">
@@ -1086,25 +1423,25 @@ export default function Game3D() {
           🤖 Conversar com o robô (T)
         </button>
       )}
-      <button onClick={() => { commandRef.current.pause = true; }} className="absolute right-4 top-28 z-30 rounded-xl bg-black/45 px-3 py-2 text-sm font-black text-white backdrop-blur" aria-label="Pausar">
+      <button onClick={() => { commandRef.current.pause = true; }} className="absolute right-4 top-28 z-30 rounded-xl bg-black/60 px-3 py-2 text-sm font-black text-white" aria-label="Pausar">
         {hud.status === 'paused' ? '▶' : '⏸'}
       </button>
-      <button onClick={toggleMuted} className="absolute right-16 top-28 z-30 rounded-xl bg-black/45 px-3 py-2 text-sm font-black text-white backdrop-blur" aria-label={muted ? 'Ligar a música' : 'Silenciar a música'}>
+      <button onClick={toggleMuted} className="absolute right-16 top-28 z-30 rounded-xl bg-black/60 px-3 py-2 text-sm font-black text-white" aria-label={muted ? 'Ligar a música' : 'Silenciar a música'}>
         {muted ? '🔇' : '🔊'}
       </button>
 
       {/* Controles de toque */}
       {hud.status === 'playing' && (
-        <div className="absolute inset-x-0 bottom-0 z-20 flex items-end justify-between p-4 pb-[calc(env(safe-area-inset-bottom,0px)+1rem)]">
-          <div className="grid grid-cols-3 gap-2">
-            <span />{hud.mode === 'plataforma' ? <span /> : <button className={btn} aria-label="Para longe" {...press({ z: -1 })}>▲</button>}<span />
+        <div className="absolute inset-x-0 bottom-0 z-20 flex items-end justify-between gap-2 px-3 pb-[calc(env(safe-area-inset-bottom,0px)+0.75rem)] pt-2">
+          <div className={`grid gap-2 ${hud.mode === 'plataforma' ? 'grid-cols-2' : 'grid-cols-3'}`}>
+            {hud.mode === 'plataforma' ? null : <><span /><button className={btn} aria-label="Para longe" {...press({ z: -1 })}>▲</button><span /></>}
             <button className={btn} aria-label="Esquerda" {...press({ x: -1 })}>◀</button>
-            {hud.mode === 'plataforma' ? <span /> : <button className={btn} aria-label="Para perto" {...press({ z: 1 })}>▼</button>}
+            {hud.mode === 'plataforma' ? null : <button className={btn} aria-label="Para perto" {...press({ z: 1 })}>▼</button>}
             <button className={btn} aria-label="Direita" {...press({ x: 1 })}>▶</button>
           </div>
-          <div className="flex items-end gap-3">
+          <div className="flex items-end gap-2">
             <button className={`${btn} bg-orange-500/70 text-sm`} aria-label="Atirar" {...press({ fire: true })}>🔥</button>
-            <button className={`${btn} h-24 w-24 bg-emerald-400/80 text-base text-emerald-950`} aria-label="Pular" {...press({ jump: true })}>PULAR</button>
+            <button className={`${btn} h-20 w-20 bg-emerald-400/80 text-sm text-emerald-950`} aria-label="Pular" {...press({ jump: true })}>PULAR</button>
           </div>
         </div>
       )}
