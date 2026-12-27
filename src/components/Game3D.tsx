@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import * as THREE from 'three';
 import { LEVELS } from '../game3d/levels';
 import { Soundtrack } from '../game3d/music';
@@ -676,7 +676,7 @@ export default function Game3D() {
   }, []);
 
   const press = (patch: Partial<typeof touchRef.current>) => ({
-    onPointerDown: (e: React.PointerEvent) => { e.preventDefault(); Object.assign(touchRef.current, patch); },
+    onPointerDown: (e: ReactPointerEvent) => { e.preventDefault(); Object.assign(touchRef.current, patch); },
     onPointerUp: () => { touchRef.current = { x: 0, z: 0, jump: false, fire: false }; },
     onPointerCancel: () => { touchRef.current = { x: 0, z: 0, jump: false, fire: false }; },
     onPointerLeave: () => { touchRef.current = { x: 0, z: 0, jump: false, fire: false }; },
