@@ -67,8 +67,14 @@ Progresso (bananas acumuladas, fase máxima, vitórias) salvo em
 - **Celular** — botões na tela: direcional, PULAR e 🔥
 
 Objetivo das fases 1–9: capturar o **abacaxi fugitivo** (ele corre de você).
-Colete bananas (+100), derrote macacos e morcegos atirando ou pisando (+250).
-Na fase 10, derrote o **Gorilla King** (15 HP) — ele persegue você.
+Colete bananas (+100) e mate os **monstros híbridos** atirando ou pisando:
+corpo de um animal, cabeça de outro — Lagartixa-Mosca, Larva-Aranha,
+Mosca-Lagartixa, Sapo-Coruja, Mosquito-Larva, Cobra-Macaco,
+Aranha-Mosquito, Morcego-Sapo, Macaco-Cobra, Onça-Aranha,
+Escorpião-Leão e Jacaré-Leão, cada um com seu jeito de se mover.
+Chefões: **Jacaré-Leão Gigante** (fase 5), **Aranha-Morcego da Caverna**
+(fase 8) e **Gorila Abacaxi Podre** (fase 10, 15 HP) — eles perseguem você.
+O painel 🐊🦁 Monstros no menu lista todos.
 
 ## Arquitetura
 

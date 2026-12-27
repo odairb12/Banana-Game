@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } f
 import * as THREE from 'three';
 import { LEVELS } from '../game3d/levels';
 import { Soundtrack } from '../game3d/music';
+import { BOSSES, MONSTERS, bossForLevel, rosterForLevel, type MonsterInfo } from '../game3d/monsters';
 import {
   boxesForLevel, distance3D, enemyCountForLevel, fleeStep, scoreFor, stepPlayer,
   type Box3D, type PlayerState, type Vec3,
@@ -12,7 +13,7 @@ import {
 } from '../game3d/skins';
 
 type Status = 'idle' | 'countdown' | 'playing' | 'paused' | 'gameOver' | 'win' | 'stageClear';
-interface Hud { score: number; bananas: number; level: number; hp: number; bossHp?: number; status: Status; message: string; countdown: number; introId: number; progress: SkinProgress }
+interface Hud { score: number; bananas: number; level: number; hp: number; bossHp?: number; bossName?: string; bossMax?: number; status: Status; message: string; countdown: number; introId: number; progress: SkinProgress }
 
 const mat = (color: string, rough = 0.85) => new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: 0.02 });
 function mesh(geo: THREE.BufferGeometry, color: string, x = 0, y = 0, z = 0) {
@@ -160,36 +161,210 @@ function makePineapple(): THREE.Group {
   return g;
 }
 
-function makeMonkey(boss = false): THREE.Group {
-  const g = new THREE.Group();
-  const fur = boss ? '#27272a' : '#92400e';
-  const body = mesh(new THREE.SphereGeometry(0.55, 16, 12), fur, 0, 0.75, 0); body.scale.set(1, 1.15, 0.9); g.add(body);
-  g.add(mesh(new THREE.SphereGeometry(0.42, 16, 12), fur, 0.15, 1.55, 0));
-  g.add(mesh(new THREE.SphereGeometry(0.3, 14, 10), '#f5d0a9', 0.42, 1.48, 0));
-  for (const s of [-1, 1]) {
-    g.add(mesh(new THREE.SphereGeometry(0.16, 10, 10), fur, 0.05, 1.62, 0.45 * s));
-    g.add(mesh(new THREE.SphereGeometry(0.06, 8, 8), '#111827', 0.62, 1.58, 0.15 * s));
-    const arm = mesh(new THREE.CylinderGeometry(0.11, 0.09, 1.05, 8), fur, -0.05, 0.78, 0.62 * s);
-    arm.rotation.x = s * 0.5; arm.name = s < 0 ? 'armL' : 'armR'; g.add(arm);
-    g.add(mesh(new THREE.CylinderGeometry(0.12, 0.1, 0.55, 8), fur, 0, 0.25, 0.28 * s));
+// ---- Monstros híbridos: corpo de um animal + cabeça de outro ----
+function eyes(g: THREE.Group, x: number, y: number, spread: number, r = 0.06, color = '#111827') {
+  for (const sd of [-1, 1]) g.add(mesh(new THREE.SphereGeometry(r, 8, 8), color, x, y, spread * sd));
+}
+function legs4(g: THREE.Group, color: string, x1: number, x2: number, y: number, z: number, len = 0.45) {
+  for (const x of [x1, x2]) for (const sd of [-1, 1]) {
+    const leg = mesh(new THREE.CylinderGeometry(0.07, 0.06, len, 7), color, x, y, z * sd);
+    leg.rotation.x = sd * 0.35; leg.name = sd < 0 ? 'armL' : 'armR'; g.add(leg);
   }
-  if (boss) {
-    const crown = mesh(new THREE.CylinderGeometry(0.42, 0.46, 0.28, 8), '#facc15', 0.12, 2.05, 0); g.add(crown);
-    g.scale.setScalar(2.15);
+}
+function wingPair(g: THREE.Group, color: string, y = 0.25, size = 1) {
+  for (const sd of [-1, 1]) {
+    const w = mesh(new THREE.ConeGeometry(0.34 * size, 1.15 * size, 4), color, -0.1, y, 0.62 * size * sd);
+    w.rotation.x = sd * Math.PI / 2; w.scale.set(1, 1, 0.16);
+    w.name = sd < 0 ? 'wingL' : 'wingR'; g.add(w);
+  }
+}
+function makeHead(info: MonsterInfo): THREE.Group {
+  const g = new THREE.Group(); const c = info.headColor; const a = info.accent;
+  switch (info.head) {
+    case 'mosca': {
+      g.add(mesh(new THREE.SphereGeometry(0.3, 14, 10), '#374151'));
+      eyes(g, 0.2, 0.1, 0.17, 0.15, c);
+      g.add(mesh(new THREE.CylinderGeometry(0.035, 0.05, 0.34, 6), '#111827', 0.34, -0.12, 0));
+      break;
+    }
+    case 'mosquito': {
+      g.add(mesh(new THREE.SphereGeometry(0.24, 12, 10), c));
+      eyes(g, 0.16, 0.08, 0.12, 0.07, '#7f1d1d');
+      const beak = mesh(new THREE.ConeGeometry(0.045, 0.72, 6), '#111827', 0.5, -0.05, 0);
+      beak.rotation.z = -Math.PI / 2; g.add(beak);
+      for (const sd of [-1, 1]) { const ant = mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.42, 5), c, 0.05, 0.32, 0.14 * sd); ant.rotation.x = sd * 0.7; g.add(ant); }
+      break;
+    }
+    case 'aranha': {
+      g.add(mesh(new THREE.SphereGeometry(0.32, 14, 10), c));
+      for (let i = 0; i < 4; i++) eyes(g, 0.26, 0.14 - i * 0.09, 0.08 + i * 0.05, 0.045, '#ef4444');
+      for (const sd of [-1, 1]) { const fang = mesh(new THREE.ConeGeometry(0.06, 0.3, 6), '#f8fafc', 0.28, -0.28, 0.13 * sd); fang.rotation.z = Math.PI; g.add(fang); }
+      break;
+    }
+    case 'lagartixa': {
+      const h = mesh(new THREE.SphereGeometry(0.28, 12, 10), c); h.scale.set(1.35, 0.75, 0.9); g.add(h);
+      eyes(g, 0.18, 0.14, 0.17, 0.08, '#111827');
+      const tongue = mesh(new THREE.BoxGeometry(0.34, 0.03, 0.07), '#ef4444', 0.5, -0.05, 0); tongue.name = 'tongue'; g.add(tongue);
+      break;
+    }
+    case 'larva': {
+      g.add(mesh(new THREE.SphereGeometry(0.3, 14, 10), c));
+      eyes(g, 0.22, 0.08, 0.13, 0.06);
+      for (const sd of [-1, 1]) g.add(mesh(new THREE.SphereGeometry(0.07, 8, 8), '#f472b6', 0.2, -0.1, 0.2 * sd));
+      break;
+    }
+    case 'leao': {
+      const mane = mesh(new THREE.SphereGeometry(0.52, 14, 10), '#92400e', -0.08, 0, 0); mane.scale.set(0.72, 1.15, 1.15); g.add(mane);
+      for (let i = 0; i < 10; i++) { const ang = (i / 10) * Math.PI * 2; const spike = mesh(new THREE.ConeGeometry(0.11, 0.42, 6), '#b45309', -0.12, Math.sin(ang) * 0.55, Math.cos(ang) * 0.55); spike.rotation.x = -ang + Math.PI / 2; g.add(spike); }
+      g.add(mesh(new THREE.SphereGeometry(0.36, 14, 10), c, 0.12, 0, 0));
+      g.add(mesh(new THREE.SphereGeometry(0.2, 10, 8), '#fde68a', 0.4, -0.12, 0));
+      eyes(g, 0.4, 0.12, 0.15, 0.055);
+      g.add(mesh(new THREE.ConeGeometry(0.08, 0.12, 6), '#7f1d1d', 0.58, -0.05, 0));
+      break;
+    }
+    case 'coruja': {
+      g.add(mesh(new THREE.SphereGeometry(0.36, 14, 10), c));
+      for (const sd of [-1, 1]) {
+        const disc = mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.06, 14), '#fef3c7', 0.3, 0.08, 0.16 * sd);
+        disc.rotation.z = Math.PI / 2; g.add(disc);
+        g.add(mesh(new THREE.SphereGeometry(0.07, 8, 8), '#111827', 0.36, 0.08, 0.16 * sd));
+        const tuft = mesh(new THREE.ConeGeometry(0.09, 0.34, 6), c, -0.05, 0.42, 0.22 * sd); tuft.rotation.x = sd * 0.4; g.add(tuft);
+      }
+      const beak = mesh(new THREE.ConeGeometry(0.09, 0.26, 6), '#f59e0b', 0.42, -0.12, 0); beak.rotation.z = -Math.PI / 2; g.add(beak);
+      break;
+    }
+    case 'macaco': {
+      g.add(mesh(new THREE.SphereGeometry(0.34, 14, 10), c));
+      g.add(mesh(new THREE.SphereGeometry(0.24, 12, 10), '#f5d0a9', 0.2, -0.06, 0));
+      for (const sd of [-1, 1]) g.add(mesh(new THREE.SphereGeometry(0.13, 8, 8), c, -0.05, 0.08, 0.36 * sd));
+      eyes(g, 0.36, 0.08, 0.12, 0.05);
+      break;
+    }
+    case 'sapo': {
+      const h = mesh(new THREE.SphereGeometry(0.34, 14, 10), c); h.scale.set(1, 0.72, 1.1); g.add(h);
+      for (const sd of [-1, 1]) {
+        g.add(mesh(new THREE.SphereGeometry(0.13, 10, 8), c, 0.1, 0.26, 0.2 * sd));
+        g.add(mesh(new THREE.SphereGeometry(0.07, 8, 8), '#111827', 0.16, 0.32, 0.2 * sd));
+      }
+      break;
+    }
+    case 'cobra': {
+      const h = mesh(new THREE.SphereGeometry(0.3, 12, 10), c); h.scale.set(1.4, 0.7, 0.95); g.add(h);
+      eyes(g, 0.22, 0.12, 0.16, 0.06, '#facc15');
+      const tongue = mesh(new THREE.BoxGeometry(0.42, 0.03, 0.06), '#dc2626', 0.62, -0.04, 0); tongue.name = 'tongue'; g.add(tongue);
+      break;
+    }
+    case 'morcego': {
+      g.add(mesh(new THREE.SphereGeometry(0.34, 14, 10), c));
+      for (const sd of [-1, 1]) {
+        const ear = mesh(new THREE.ConeGeometry(0.12, 0.44, 6), c, -0.05, 0.42, 0.18 * sd); ear.rotation.x = sd * 0.3; g.add(ear);
+        const fang = mesh(new THREE.ConeGeometry(0.05, 0.26, 6), '#f8fafc', 0.3, -0.26, 0.12 * sd); fang.rotation.z = Math.PI; g.add(fang);
+      }
+      eyes(g, 0.28, 0.08, 0.14, 0.06, '#facc15');
+      break;
+    }
+    case 'abacaxi-podre': {
+      const body = mesh(new THREE.SphereGeometry(0.42, 16, 12), '#a16207'); body.scale.set(1, 1.3, 1); g.add(body);
+      for (let i = 0; i < 6; i++) g.add(mesh(new THREE.SphereGeometry(0.11, 8, 8), i % 2 ? '#365314' : '#713f12', Math.sin(i * 2.4) * 0.34, Math.cos(i * 1.7) * 0.34, Math.cos(i * 2.4) * 0.34));
+      for (let i = 0; i < 7; i++) { const leaf = mesh(new THREE.ConeGeometry(0.11, 0.72, 6), c, Math.cos(i) * 0.15, 0.72, Math.sin(i) * 0.15); leaf.rotation.set(Math.sin(i) * 0.7, 0, Math.cos(i) * 0.7); g.add(leaf); }
+      eyes(g, 0.36, 0.08, 0.16, 0.07, '#dc2626');
+      const mouth = mesh(new THREE.TorusGeometry(0.16, 0.035, 6, 12, Math.PI), '#111827', 0.4, -0.22, 0); mouth.rotation.set(0, Math.PI / 2, 0); g.add(mouth);
+      void a;
+      break;
+    }
   }
   return g;
 }
-
-function makeBat(): THREE.Group {
-  const g = new THREE.Group();
-  g.add(mesh(new THREE.SphereGeometry(0.34, 14, 10), '#4c1d95', 0, 0, 0));
-  for (const s of [-1, 1]) {
-    const wing = mesh(new THREE.ConeGeometry(0.42, 1.25, 4), '#6d28d9', 0, 0.08, 0.72 * s);
-    wing.rotation.x = s * Math.PI / 2; wing.scale.set(1, 1, 0.18);
-    wing.name = s < 0 ? 'wingL' : 'wingR'; g.add(wing);
-    g.add(mesh(new THREE.ConeGeometry(0.1, 0.3, 6), '#4c1d95', 0, 0.42, 0.18 * s));
-    g.add(mesh(new THREE.SphereGeometry(0.055, 8, 8), '#facc15', 0.3, 0.08, 0.13 * s));
+function makeHybrid(info: MonsterInfo): THREE.Group {
+  const g = new THREE.Group(); const c = info.bodyColor; const a = info.accent;
+  let headAt: [number, number, number] = [0.75, 0.55, 0];
+  switch (info.body) {
+    case 'lagartixa': {
+      const b = mesh(new THREE.SphereGeometry(0.42, 14, 10), c, 0, 0.38, 0); b.scale.set(1.7, 0.62, 0.85); g.add(b);
+      const tail = mesh(new THREE.ConeGeometry(0.16, 1.15, 8), c, -1.05, 0.34, 0); tail.rotation.z = Math.PI / 2.15; tail.name = 'tail'; g.add(tail);
+      legs4(g, c, 0.42, -0.45, 0.2, 0.4, 0.42); headAt = [0.82, 0.48, 0]; break;
+    }
+    case 'larva': {
+      for (let i = 0; i < 5; i++) { const seg = mesh(new THREE.SphereGeometry(0.34 - Math.abs(i - 2) * 0.035, 12, 10), i % 2 ? a : c, 0.55 - i * 0.34, 0.34 + Math.sin(i * 1.4) * 0.05, 0); seg.name = `seg${i}`; g.add(seg); }
+      headAt = [1.0, 0.45, 0]; break;
+    }
+    case 'mosca': case 'mosquito': {
+      const b = mesh(new THREE.SphereGeometry(0.36, 14, 10), c); b.scale.set(1.45, 0.9, 0.9); g.add(b);
+      wingPair(g, '#bfdbfe', 0.3, 0.85);
+      for (let i = 0; i < 3; i++) legs4(g, '#111827', 0.3 - i * 0.3, 0.3 - i * 0.3, -0.3, 0.3, 0.5);
+      headAt = [0.62, 0.12, 0]; break;
+    }
+    case 'aranha': {
+      const b = mesh(new THREE.SphereGeometry(0.52, 16, 12), c); b.scale.set(1.15, 0.9, 1); g.add(b);
+      g.add(mesh(new THREE.SphereGeometry(0.16, 10, 8), a, -0.42, 0.22, 0));
+      for (let i = 0; i < 4; i++) for (const sd of [-1, 1]) {
+        const leg = mesh(new THREE.CylinderGeometry(0.045, 0.035, 1.15, 6), c, 0.42 - i * 0.3, -0.28, 0.72 * sd);
+        leg.rotation.x = sd * 0.95; leg.rotation.z = 0.5 - i * 0.32; leg.name = sd < 0 ? 'armL' : 'armR'; g.add(leg);
+      }
+      const thread = mesh(new THREE.CylinderGeometry(0.015, 0.015, 3.4, 4), '#e5e7eb', -0.2, 2.0, 0); thread.castShadow = false; g.add(thread);
+      headAt = [0.68, 0.05, 0]; break;
+    }
+    case 'sapo': {
+      const b = mesh(new THREE.SphereGeometry(0.52, 16, 12), c, 0, 0.42, 0); b.scale.set(1.1, 0.78, 1.05); g.add(b);
+      g.add(mesh(new THREE.SphereGeometry(0.36, 12, 10), '#bbf7d0', 0.28, 0.3, 0));
+      legs4(g, c, 0.35, -0.4, 0.18, 0.48, 0.4); headAt = [0.62, 0.72, 0]; break;
+    }
+    case 'cobra': {
+      const curve = new THREE.CatmullRomCurve3([new THREE.Vector3(-1.15, 0.22, 0.3), new THREE.Vector3(-0.55, 0.2, -0.35), new THREE.Vector3(0.05, 0.24, 0.32), new THREE.Vector3(0.55, 0.55, 0), new THREE.Vector3(0.8, 0.95, 0)]);
+      g.add(mesh(new THREE.TubeGeometry(curve, 24, 0.21, 9), c));
+      for (let i = 0; i < 4; i++) g.add(mesh(new THREE.TorusGeometry(0.22, 0.045, 6, 14), a, -0.85 + i * 0.42, 0.23, (i % 2 ? -1 : 1) * 0.2));
+      headAt = [0.95, 1.05, 0]; break;
+    }
+    case 'morcego': {
+      g.add(mesh(new THREE.SphereGeometry(0.38, 14, 10), c));
+      wingPair(g, a === '#c084fc' ? '#6d28d9' : c, 0.1, 1.25);
+      headAt = [0.5, 0.12, 0]; break;
+    }
+    case 'macaco': case 'gorila': {
+      const b = mesh(new THREE.SphereGeometry(0.55, 16, 12), c, 0, 0.75, 0); b.scale.set(1, 1.15, 0.9); g.add(b);
+      for (const sd of [-1, 1]) {
+        const arm = mesh(new THREE.CylinderGeometry(0.11, 0.09, 1.05, 8), c, -0.05, 0.78, 0.62 * sd);
+        arm.rotation.x = sd * 0.5; arm.name = sd < 0 ? 'armL' : 'armR'; g.add(arm);
+        g.add(mesh(new THREE.CylinderGeometry(0.12, 0.1, 0.55, 8), c, 0, 0.25, 0.28 * sd));
+      }
+      if (info.body === 'gorila') { const crown = mesh(new THREE.CylinderGeometry(0.34, 0.38, 0.2, 8), '#57534e', 0.1, 1.98, 0); crown.rotation.z = 0.35; g.add(crown); }
+      headAt = [0.28, 1.55, 0]; break;
+    }
+    case 'onca': {
+      const b = mesh(new THREE.SphereGeometry(0.5, 16, 12), c, 0, 0.62, 0); b.scale.set(1.65, 0.85, 0.85); g.add(b);
+      for (let i = 0; i < 9; i++) g.add(mesh(new THREE.SphereGeometry(0.09, 7, 7), a, -0.65 + (i % 3) * 0.55, 0.72 + Math.sin(i * 2.2) * 0.22, (i % 2 ? 1 : -1) * 0.4));
+      const tail = mesh(new THREE.CylinderGeometry(0.06, 0.045, 1.0, 7), c, -1.05, 0.85, 0); tail.rotation.z = 0.9; tail.name = 'tail'; g.add(tail);
+      legs4(g, c, 0.55, -0.55, 0.3, 0.34, 0.62); headAt = [0.95, 0.78, 0]; break;
+    }
+    case 'escorpiao': {
+      const b = mesh(new THREE.SphereGeometry(0.48, 14, 10), c, 0, 0.42, 0); b.scale.set(1.5, 0.65, 0.9); g.add(b);
+      for (let i = 0; i < 4; i++) { const seg = mesh(new THREE.SphereGeometry(0.2 - i * 0.025, 10, 8), c, -0.75 - i * 0.24, 0.55 + i * 0.3, 0); g.add(seg); }
+      const sting = mesh(new THREE.ConeGeometry(0.13, 0.5, 8), a, -1.72, 1.85, 0); sting.rotation.z = 0.7; sting.name = 'tail'; g.add(sting);
+      for (const sd of [-1, 1]) {
+        const claw = mesh(new THREE.SphereGeometry(0.3, 12, 10), c, 0.85, 0.42, 0.55 * sd); claw.scale.set(1.25, 0.7, 0.7); g.add(claw);
+        const pincer = mesh(new THREE.ConeGeometry(0.14, 0.45, 7), a, 1.25, 0.5, 0.62 * sd); pincer.rotation.z = -Math.PI / 2; g.add(pincer);
+      }
+      legs4(g, c, 0.35, -0.4, 0.2, 0.45, 0.45); headAt = [0.72, 0.68, 0]; break;
+    }
+    case 'jacare': {
+      const b = mesh(new THREE.SphereGeometry(0.52, 16, 12), c, 0, 0.42, 0); b.scale.set(2.0, 0.62, 0.95); g.add(b);
+      for (let i = 0; i < 6; i++) { const scute = mesh(new THREE.ConeGeometry(0.13, 0.3, 5), a === '#facc15' ? '#365314' : a, 0.65 - i * 0.34, 0.78, 0); g.add(scute); }
+      const tail = mesh(new THREE.ConeGeometry(0.3, 1.5, 8), c, -1.55, 0.38, 0); tail.rotation.z = Math.PI / 2.1; tail.name = 'tail'; g.add(tail);
+      legs4(g, c, 0.62, -0.62, 0.2, 0.5, 0.45); headAt = [1.18, 0.62, 0]; break;
+    }
   }
+  const head = makeHead(info);
+  head.position.set(headAt[0], headAt[1], headAt[2]);
+  head.name = 'head';
+  g.add(head);
+  if (info.boss) {
+    const aura = mesh(new THREE.TorusGeometry(1.05, 0.07, 8, 36), '#ef4444', 0, 0.08, 0);
+    aura.rotation.x = Math.PI / 2; aura.castShadow = false; aura.name = 'bossAura';
+    (aura.material as THREE.MeshStandardMaterial).emissive = new THREE.Color('#ef4444');
+    (aura.material as THREE.MeshStandardMaterial).emissiveIntensity = 1.2;
+    g.add(aura);
+  }
+  g.scale.setScalar(info.scale);
   return g;
 }
 
@@ -200,7 +375,7 @@ function makeCollectible(): THREE.Group {
   return g;
 }
 
-interface Enemy3D { group: THREE.Group; pos: Vec3; kind: 'monkey' | 'bat' | 'boss'; hp: number; dir: number; minX: number; maxX: number; baseY: number; phase: number; alive: boolean }
+interface Enemy3D { group: THREE.Group; pos: Vec3; info: MonsterInfo; hp: number; maxHp: number; dir: number; minX: number; maxX: number; baseY: number; baseZ: number; phase: number; alive: boolean }
 interface Shot { mesh: THREE.Mesh; vel: Vec3; life: number }
 interface TrailDot { mesh: THREE.Mesh; life: number }
 interface Pickup { group: THREE.Group; pos: Vec3; taken: boolean }
@@ -214,6 +389,7 @@ export default function Game3D() {
   const [skinId, setSkinId] = useState<string>(() => loadSkinId(loadProgress()));
   const skinRef = useRef(skinId);
   const [showSkins, setShowSkins] = useState(false);
+  const [showMonsters, setShowMonsters] = useState(false);
   const chooseSkin = (id: string) => {
     if (!isUnlocked(skinById(id), hud.progress)) return;
     setSkinId(id); skinRef.current = id; saveSkinId(id);
@@ -266,7 +442,7 @@ export default function Game3D() {
     setMuted((m) => { try { localStorage.setItem('banana-chase-muted', m ? '0' : '1'); } catch { /* sem persistência, sem problema */ } return !m; });
   };
   const startGame = (atLevel: number) => {
-    setBootIntro(false); setShowStages(false); setShowSkins(false);
+    setBootIntro(false); setShowStages(false); setShowSkins(false); setShowMonsters(false);
     soundtrackRef.current ??= new Soundtrack();
     soundtrackRef.current.setMuted(muted);
     soundtrackRef.current.ensureStarted();
@@ -341,8 +517,8 @@ export default function Game3D() {
     let lastHud = '';
 
     const emit = (message = '') => {
-      const boss = enemies.find((e) => e.kind === 'boss' && e.alive);
-      const next: Hud = { score, bananas, level, hp, bossHp: boss?.hp, status, message, countdown: status === 'countdown' ? Math.max(1, Math.ceil(introTimer / 0.45)) : 0, introId, progress };
+      const boss = enemies.find((e) => e.info.boss && e.alive);
+      const next: Hud = { score, bananas, level, hp, bossHp: boss?.hp, bossName: boss ? `${boss.info.emoji} ${boss.info.name}` : undefined, bossMax: boss?.maxHp, status, message, countdown: status === 'countdown' ? Math.max(1, Math.ceil(introTimer / 0.45)) : 0, introId, progress };
       const key = JSON.stringify(next);
       if (key !== lastHud) { lastHud = key; setHud(next); }
     };
@@ -393,20 +569,18 @@ export default function Game3D() {
           world.add(group); pickups.push({ group, pos, taken: false });
         }
       }
-      // Inimigos.
-      const count = enemyCountForLevel(level);
-      for (let i = 0; i < count; i++) {
-        const boss = level === 10;
+      // Inimigos: monstros híbridos (corpo + cabeça mesclados) e chefões.
+      const roster = rosterForLevel(level, enemyCountForLevel(level) + (bossForLevel(level) && level < 10 ? 1 : 0));
+      roster.forEach((info, i) => {
         const b = boxes[1 + (i % Math.max(1, boxes.length - 1))] || boxes[0];
-        const kind: Enemy3D['kind'] = boss ? 'boss' : (level >= 2 && i % 3 === 2 ? 'bat' : 'monkey');
-        const group = kind === 'bat' ? makeBat() : makeMonkey(boss);
-        const pos = boss
-          ? { x: 5.5, y: 0, z: 0 }
-          : { x: Math.max(-8, Math.min(8.5, b.cx + (rand() - 0.5) * Math.max(1, b.w - 2))), y: kind === 'bat' ? b.top + 2.3 : b.top, z: b.cz };
+        const group = makeHybrid(info);
+        const pos = info.boss
+          ? { x: 5.5, y: info.spawnLift, z: 0 }
+          : { x: Math.max(-8, Math.min(8.5, b.cx + (rand() - 0.5) * Math.max(1, b.w - 2))), y: b.top + info.spawnLift, z: b.cz };
         if (Math.abs(pos.x - player.pos.x) < 3) pos.x += 4;
         group.position.set(pos.x, pos.y, pos.z); world.add(group);
-        enemies.push({ group, pos, kind, hp: boss ? 15 : 1, dir: i % 2 ? 1 : -1, minX: boss ? -7 : b.cx - b.w / 2 + 0.7, maxX: boss ? 8.5 : b.cx + b.w / 2 - 0.7, baseY: pos.y, phase: rand() * 6.28, alive: true });
-      }
+        enemies.push({ group, pos, info, hp: info.hp, maxHp: info.hp, dir: i % 2 ? 1 : -1, minX: info.boss ? -8.5 : b.cx - b.w / 2 + 0.7, maxX: info.boss ? 8.8 : b.cx + b.w / 2 - 0.7, baseY: pos.y, baseZ: pos.z, phase: rand() * 6.28, alive: true });
+      });
       player.pos = { x: -8.6, y: 0, z: 0 }; player.vel = { x: 0, y: 0, z: 0 }; player.onGround = true;
       targetPos.x = 8.4; targetPos.y = 0; targetPos.z = 0;
       pineapple.visible = level < 10;
@@ -426,7 +600,7 @@ export default function Game3D() {
       if (invuln > 0 || status !== 'playing') return;
       hp -= 1; invuln = 1.1;
       player.vel.y = 6; player.pos.x += player.pos.x < fromX ? -0.8 : 0.8;
-      if (hp <= 0) { status = 'gameOver'; emit('Os macacos venceram desta vez.'); }
+      if (hp <= 0) { status = 'gameOver'; emit('Os monstros híbridos venceram desta vez.'); }
       else emit('Ai! Restam ' + hp + ' corações.');
     }
 
@@ -512,16 +686,16 @@ export default function Game3D() {
           const sp = { x: shot.mesh.position.x, y: shot.mesh.position.y, z: shot.mesh.position.z };
           for (const e of enemies) {
             if (!e.alive) continue;
-            const center = { x: e.pos.x, y: e.pos.y + (e.kind === 'boss' ? 2.4 : e.kind === 'bat' ? 0 : 0.9), z: e.pos.z };
-            if (distance3D(sp, center) < (e.kind === 'boss' ? 1.7 : 0.85)) {
+            const center = { x: e.pos.x, y: e.pos.y + e.info.centerY * e.info.scale, z: e.pos.z };
+            if (distance3D(sp, center) < e.info.radius + 0.25) {
               shot.life = 0; e.hp -= 1;
               e.group.position.x += facing.x * 0.25;
               if (e.hp <= 0) {
                 e.alive = false; e.group.visible = false;
-                score += scoreFor(e.kind === 'boss' ? 'boss' : 'enemy');
-                if (e.kind === 'boss') { status = 'win'; const unlockedMsg = bumpProgress({ wins: progress.wins + 1 }); emit(unlockedMsg || 'Gorilla King derrotado!'); }
-                else emit('Inimigo derrotado! +250');
-              } else emit(`Chefe atingido! HP ${e.hp}/15`);
+                score += e.info.score;
+                if (level >= 10 && e.info.boss) { status = 'win'; const unlockedMsg = bumpProgress({ wins: progress.wins + 1 }); emit(unlockedMsg || `${e.info.name} derrotado!`); }
+                else emit(`${e.info.emoji} ${e.info.name} derrotado! +${e.info.score}`);
+              } else emit(`${e.info.emoji} ${e.info.name} atingido! HP ${e.hp}/${e.maxHp}`);
             }
           }
           if (shot.life <= 0) world.remove(shot.mesh);
@@ -548,27 +722,52 @@ export default function Game3D() {
 
         for (const e of enemies) {
           if (!e.alive) continue;
-          const speed = e.kind === 'boss' ? 1.7 : e.kind === 'bat' ? 2.2 : 1.55 + level * 0.08;
-          // Chefe persegue; demais patrulham a plataforma.
-          if (e.kind === 'boss') e.dir = player.pos.x > e.pos.x ? 1 : -1;
-          e.pos.x += e.dir * speed * dt;
-          if (e.pos.x < e.minX || e.pos.x > e.maxX) { e.dir *= -1; e.pos.x = Math.max(e.minX, Math.min(e.maxX, e.pos.x)); }
-          if (e.kind === 'bat') e.pos.y = e.baseY + Math.sin(time * 3.2 + e.phase) * 0.45;
+          const mv = e.info.move;
+          let speed = e.info.speed + level * 0.05;
+          if (mv === 'dart') speed *= (Math.sin(time * 2.4 + e.phase) > 0.25 ? 1.7 : 0.08); // disparada e parada
+          if (mv === 'crawl') speed *= 0.8 + Math.sin(time * 6 + e.phase) * 0.35;
+          if (mv === 'boss-chase' || mv === 'boss-fly' || mv === 'chase-fly') {
+            // Chefões e o mosquito farejador perseguem a banana em X e Z.
+            const dx = player.pos.x - e.pos.x, dz = player.pos.z - e.pos.z;
+            const d = Math.hypot(dx, dz) || 1;
+            if (d > (e.info.boss ? 1.6 : 0.9)) { e.pos.x += (dx / d) * speed * dt; e.pos.z += (dz / d) * speed * dt; }
+            e.dir = dx >= 0 ? 1 : -1;
+            e.pos.x = Math.max(-9.2, Math.min(9.2, e.pos.x));
+            e.pos.z = Math.max(-3.8, Math.min(3.8, e.pos.z));
+          } else {
+            e.pos.x += e.dir * speed * dt;
+            if (e.pos.x < e.minX || e.pos.x > e.maxX) { e.dir *= -1; e.pos.x = Math.max(e.minX, Math.min(e.maxX, e.pos.x)); }
+            e.pos.z = e.baseZ + (mv === 'slither' || mv === 'fly' ? Math.sin(time * 2.6 + e.phase) * 0.85 : 0);
+          }
+          if (mv === 'fly' || mv === 'chase-fly' || mv === 'boss-fly') e.pos.y = e.baseY + Math.sin(time * 3.4 + e.phase) * 0.5;
+          if (mv === 'hang') e.pos.y = e.baseY - 1.15 + Math.sin(time * 1.7 + e.phase) * 1.05; // sobe e desce no fio
+          if (mv === 'hop') e.pos.y = e.baseY + Math.abs(Math.sin(time * 4.2 + e.phase)) * 0.85;
           e.group.position.set(e.pos.x, e.pos.y, e.pos.z);
-          e.group.rotation.y = e.dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+          e.group.rotation.y = e.dir > 0 ? 0 : Math.PI;
           const swing = Math.sin(time * 9 + e.phase) * 0.55;
           const armL = e.group.getObjectByName('armL'), armR = e.group.getObjectByName('armR');
           if (armL) armL.rotation.z = swing;
           if (armR) armR.rotation.z = -swing;
           const wingL = e.group.getObjectByName('wingL'), wingR = e.group.getObjectByName('wingR');
-          if (wingL) wingL.rotation.y = Math.sin(time * 18 + e.phase) * 0.5;
-          if (wingR) wingR.rotation.y = -Math.sin(time * 18 + e.phase) * 0.5;
-          const center = { x: e.pos.x, y: e.pos.y + (e.kind === 'boss' ? 2.2 : e.kind === 'bat' ? 0 : 0.9), z: e.pos.z };
+          if (wingL) wingL.rotation.y = Math.sin(time * 20 + e.phase) * 0.55;
+          if (wingR) wingR.rotation.y = -Math.sin(time * 20 + e.phase) * 0.55;
+          const tail = e.group.getObjectByName('tail');
+          if (tail) tail.rotation.y = Math.sin(time * 7 + e.phase) * 0.4;
+          const head = e.group.getObjectByName('head');
+          if (head && e.info.head === 'coruja') head.rotation.y = Math.sin(time * 2.2 + e.phase) * 0.9;
+          const aura = e.group.getObjectByName('bossAura');
+          if (aura) { aura.rotation.z = time * 2.8; const pu = 1 + Math.sin(time * 5 + e.phase) * 0.12; aura.scale.set(pu, pu, 1); }
+          const center = { x: e.pos.x, y: e.pos.y + e.info.centerY * e.info.scale, z: e.pos.z };
           const d = distance3D({ x: player.pos.x, y: player.pos.y + 0.8, z: player.pos.z }, center);
-          if (d < (e.kind === 'boss' ? 1.9 : 0.95)) {
-            // Pisada por cima derrota inimigo comum.
-            if (e.kind !== 'boss' && player.vel.y < -2 && player.pos.y > e.pos.y + 0.7) {
-              e.alive = false; e.group.visible = false; player.vel.y = 8.5; score += scoreFor('enemy'); emit('Pisada certeira! +250');
+          if (d < e.info.radius + 0.35) {
+            // Pisada por cima machuca: monstro comum morre, chefão perde 1 HP.
+            if (player.vel.y < -2 && player.pos.y > e.pos.y + 0.55 * e.info.scale) {
+              e.hp -= 1; player.vel.y = 8.5;
+              if (e.hp <= 0) {
+                e.alive = false; e.group.visible = false; score += e.info.score;
+                if (level >= 10 && e.info.boss) { status = 'win'; const unlockedMsg = bumpProgress({ wins: progress.wins + 1 }); emit(unlockedMsg || `${e.info.name} derrotado!`); }
+                else emit(`Pisada certeira! ${e.info.emoji} ${e.info.name} +${e.info.score}`);
+              } else emit(`Pisada no chefão! HP ${e.hp}/${e.maxHp}`);
             } else damage(e.pos.x);
           }
         }
@@ -726,7 +925,7 @@ export default function Game3D() {
               <span className="bc-gradient">{'CHASE 3D'.split('').map((c, i) => <span key={i} className="bc-letter" style={{ animationDelay: `${0.95 + i * 0.09}s` }}>{c === ' ' ? ' ' : c}</span>)}</span>
             </h1>
             <p className="bc-rise mt-5 max-w-xl text-base font-black text-white md:text-2xl" style={{ animationDelay: '1.75s' }}>
-              🍍 O abacaxi fugiu. 🐒 Os macacos cercaram. 👑 O Gorilla King espera.
+              🍍 O abacaxi fugiu. 🐊🦁 Monstros híbridos cercaram. 🍍👑 O Gorila Abacaxi Podre espera.
             </p>
             <div className="bc-rise mt-8 rounded-full bg-yellow-300 px-8 py-3 text-sm font-black uppercase tracking-[0.3em] text-emerald-950 shadow-[0_18px_50px_rgba(250,204,21,0.45)]" style={{ animationDelay: '2.15s' }}>
               Toque para entrar na selva
@@ -734,7 +933,7 @@ export default function Game3D() {
           </div>
           <div className="absolute inset-x-0 bottom-0 overflow-hidden bg-black/45 py-2 backdrop-blur">
             <div className="flex w-max whitespace-nowrap text-sm font-black uppercase tracking-[0.35em] text-emerald-200" style={{ animation: 'bc-marquee 16s linear infinite' }}>
-              {[0, 1].map((n) => <span key={n} className="pr-8">10 fases 3D 🍌 capture o abacaxi 🍍 pise nos macacos 🐒 fuja dos morcegos 🦇 derrote o Gorilla King 👑&nbsp;</span>)}
+              {[0, 1].map((n) => <span key={n} className="pr-8">10 fases 3D 🍌 capture o abacaxi 🍍 mate os monstros híbridos 🦎🕷️ derrote os chefões 🐊🦁🕸️🍍&nbsp;</span>)}
             </div>
           </div>
         </button>
@@ -746,10 +945,10 @@ export default function Game3D() {
           <div key={levelCard} className={`rounded-[2rem] border px-8 py-6 text-center shadow-2xl backdrop-blur-md md:px-14 ${hud.level === 10 ? 'border-red-300/60 bg-red-950/75' : 'border-white/25 bg-emerald-950/70'}`}
             style={{ animation: 'bc-card 2.3s cubic-bezier(.2,1.1,.3,1) forwards' }}>
             <div className={`text-xs font-black uppercase tracking-[0.5em] ${hud.level === 10 ? 'text-red-300' : 'text-emerald-300'}`}>
-              {hud.level === 10 ? '⚠️ Batalha final ⚠️' : `Fase ${hud.level} de 10`}
+              {hud.level === 10 ? '⚠️ Batalha final ⚠️' : bossForLevel(hud.level) ? `⚠️ Chefão: ${bossForLevel(hud.level)!.emoji} ${bossForLevel(hud.level)!.name} ⚠️` : `Fase ${hud.level} de 10`}
             </div>
             <div className="mt-2 text-5xl font-black italic leading-none text-white md:text-7xl">{LEVELS[hud.level - 1].name}</div>
-            <div className="mt-2 font-bold text-white/75">{LEVELS[hud.level - 1].subtitle} · {hud.level === 10 ? 'Derrote o Gorilla King 👑' : 'Capture o abacaxi fugitivo 🍍'}</div>
+            <div className="mt-2 font-bold text-white/75">{LEVELS[hud.level - 1].subtitle} · {hud.level === 10 ? 'Derrote o Gorila Abacaxi Podre 🍍👑' : 'Capture o abacaxi e mate os monstros híbridos 🦎🕷️'}</div>
           </div>
           <div key={`${levelCard}-${hud.countdown}`} className="mt-8 text-9xl font-black italic text-yellow-300 drop-shadow-[0_10px_30px_rgba(0,0,0,0.6)]"
             style={{ animation: 'bc-count .45s ease-out forwards' }}>
@@ -767,7 +966,7 @@ export default function Game3D() {
         <div className="rounded-2xl bg-black/45 px-4 py-2 text-right backdrop-blur">
           <div className="text-xl">{'❤️'.repeat(Math.max(0, hud.hp))}{'🖤'.repeat(Math.max(0, 3 - hud.hp))}</div>
           <div className="text-sm font-bold text-yellow-300">🍌 {hud.bananas} · {skinById(skinId).emoji} {skinById(skinId).name}</div>
-          {hud.bossHp !== undefined && <div className="text-sm font-black text-red-300">Gorilla King HP {hud.bossHp}/15</div>}
+          {hud.bossHp !== undefined && <div className="text-sm font-black text-red-300">{hud.bossName} HP {hud.bossHp}/{hud.bossMax}</div>}
         </div>
       </div>
       {hud.message && hud.status === 'playing' && (
@@ -832,6 +1031,32 @@ export default function Game3D() {
                 </div>
                 <button onClick={() => setShowSkins(false)} className="rounded-xl bg-black/40 px-6 py-2 text-xs font-black uppercase tracking-widest text-white/70">Voltar</button>
               </>
+            ) : showMonsters ? (
+              <>
+                <h2 className="mb-1 text-4xl font-black italic text-white">MONSTROS HÍBRIDOS</h2>
+                <p className="mb-5 text-sm font-bold text-white/70">Corpo de um animal, cabeça de outro. A banana mata todos: atire (F) ou pise por cima.</p>
+                <div className="mb-4 grid max-h-[46vh] grid-cols-2 gap-3 overflow-y-auto pr-1 md:grid-cols-3">
+                  {MONSTERS.map((m, i) => (
+                    <div key={m.id} style={{ animationDelay: `${i * 0.05}s` }} className="bc-rise rounded-2xl border border-white/15 bg-black/45 p-3 text-left backdrop-blur">
+                      <div className="text-3xl">{m.emoji}</div>
+                      <div className="mt-1 font-black leading-tight text-white">{m.name}</div>
+                      <div className="text-[11px] font-bold text-emerald-300">desde a fase {m.fromLevel} · {m.hp} HP · +{m.score}</div>
+                      <div className="mt-1 text-[11px] font-bold leading-snug text-white/60">{m.behavior}</div>
+                    </div>
+                  ))}
+                </div>
+                <div className="mb-6 grid gap-3 md:grid-cols-3">
+                  {BOSSES.map((b) => (
+                    <div key={b.id} className="rounded-2xl border border-red-400/50 bg-red-950/60 p-3 text-left backdrop-blur">
+                      <div className="text-3xl">{b.emoji}</div>
+                      <div className="mt-1 font-black leading-tight text-white">⚠️ {b.name}</div>
+                      <div className="text-[11px] font-bold text-red-300">chefão da fase {b.fromLevel} · {b.hp} HP · +{b.score}</div>
+                      <div className="mt-1 text-[11px] font-bold leading-snug text-white/60">{b.behavior}</div>
+                    </div>
+                  ))}
+                </div>
+                <button onClick={() => setShowMonsters(false)} className="rounded-xl bg-black/40 px-6 py-2 text-xs font-black uppercase tracking-widest text-white/70">Voltar</button>
+              </>
             ) : showStages ? (
               <>
                 <h2 className="mb-5 text-4xl font-black italic text-white">ESCOLHA A FASE</h2>
@@ -861,9 +1086,9 @@ export default function Game3D() {
                 </h1>
                 <p className="bc-rise mx-auto mt-4 max-w-lg font-bold text-white/85" style={{ animationDelay: '.95s' }}>
                   {hud.status === 'gameOver' ? `Fim de jogo na fase ${hud.level}. Pontos: ${hud.score}.`
-                    : hud.status === 'win' ? `Vitória! Gorilla King derrotado. Pontos: ${hud.score}.`
+                    : hud.status === 'win' ? `Vitória! Gorila Abacaxi Podre derrotado. Pontos: ${hud.score}.`
                     : hud.status === 'paused' ? 'Pausado. Respire, a selva espera.'
-                    : 'Capture o abacaxi fugitivo em 10 fases 3D, colete bananas, pise nos macacos e derrote o Gorilla King.'}
+                    : 'Capture o abacaxi fugitivo em 10 fases 3D, colete bananas, mate os monstros híbridos e derrote os três chefões.'}
                 </p>
                 <div className="mx-auto mt-6 grid max-w-lg grid-cols-3 gap-3 text-white">
                   {[['Mover', 'W A S D'], ['Pular', 'ESPAÇO'], ['Atirar', 'F']].map(([a, b], i) => (
@@ -881,6 +1106,9 @@ export default function Game3D() {
                   </button>
                   <button onClick={() => setShowSkins(true)} className="rounded-2xl border border-yellow-300/50 bg-black/40 px-8 py-5 text-lg font-black uppercase tracking-wider text-yellow-300 transition hover:scale-105">
                     {skinById(skinId).emoji} Skins
+                  </button>
+                  <button onClick={() => setShowMonsters(true)} className="rounded-2xl border border-red-300/50 bg-black/40 px-8 py-5 text-lg font-black uppercase tracking-wider text-red-300 transition hover:scale-105">
+                    🐊🦁 Monstros
                   </button>
                 </div>
               </>
