@@ -4,6 +4,11 @@ import { LEVELS } from '../game3d/levels';
 import { Soundtrack } from '../game3d/music';
 import { BOSSES, MONSTERS, bossForLevel, rosterForLevel, type MonsterInfo } from '../game3d/monsters';
 import {
+  FLAG_X, ROBOT_DIALOGUE, ROBOT_GREETING, ROBOT_NAME, ROBOT_X, RPS_CHOICES,
+  robotChoiceFor, robotInLevel, rpsLine, rpsOutcome, sideBoxes, sideProgress,
+  type GameMode, type RpsChoice,
+} from '../game3d/robotMoon';
+import {
   boxesForLevel, distance3D, enemyCountForLevel, fleeStep, scoreFor, stepPlayer,
   type Box3D, type PlayerState, type Vec3,
 } from '../game3d/logic';
@@ -13,7 +18,7 @@ import {
 } from '../game3d/skins';
 
 type Status = 'idle' | 'countdown' | 'playing' | 'paused' | 'gameOver' | 'win' | 'stageClear';
-interface Hud { score: number; bananas: number; level: number; hp: number; bossHp?: number; bossName?: string; bossMax?: number; status: Status; message: string; countdown: number; introId: number; progress: SkinProgress }
+interface Hud { score: number; bananas: number; level: number; hp: number; bossHp?: number; bossName?: string; bossMax?: number; status: Status; message: string; countdown: number; introId: number; progress: SkinProgress; mode: GameMode; robotNear: boolean; sidePct: number }
 
 const mat = (color: string, rough = 0.85) => new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: 0.02 });
 function mesh(geo: THREE.BufferGeometry, color: string, x = 0, y = 0, z = 0) {
@@ -368,6 +373,33 @@ function makeHybrid(info: MonsterInfo): THREE.Group {
   return g;
 }
 
+function makeRobot(): THREE.Group {
+  const g = new THREE.Group();
+  const body = mesh(new THREE.CapsuleGeometry(0.42, 0.55, 6, 14), '#cbd5e1', 0, 0.95, 0); g.add(body);
+  const belly = mesh(new THREE.SphereGeometry(0.3, 14, 14), '#38bdf8', 0, 0.92, 0.3); belly.scale.set(1, 1.15, 0.55); g.add(belly);
+  const head = mesh(new THREE.SphereGeometry(0.42, 18, 18), '#e2e8f0', 0, 1.85, 0); g.add(head);
+  const visor = mesh(new THREE.SphereGeometry(0.34, 18, 18), '#0f172a', 0, 1.88, 0.14); visor.scale.set(1.05, 0.72, 0.72); g.add(visor);
+  for (const sx of [-1, 1]) {
+    const eye = mesh(new THREE.SphereGeometry(0.075, 10, 10), '#22d3ee', sx * 0.15, 1.92, 0.42);
+    (eye.material as THREE.MeshStandardMaterial).emissive = new THREE.Color('#22d3ee'); g.add(eye);
+    const ear = mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.1, 12), '#facc15', sx * 0.46, 1.85, 0);
+    ear.rotation.z = Math.PI / 2; g.add(ear);
+    const arm = new THREE.Group(); arm.name = sx < 0 ? 'robotArmL' : 'robotArmR'; arm.position.set(sx * 0.48, 1.25, 0);
+    arm.add(mesh(new THREE.CapsuleGeometry(0.11, 0.42, 5, 10), '#94a3b8', sx * 0.08, -0.3, 0));
+    arm.add(mesh(new THREE.SphereGeometry(0.15, 10, 10), '#facc15', sx * 0.12, -0.62, 0));
+    g.add(arm);
+    g.add(mesh(new THREE.CapsuleGeometry(0.13, 0.3, 5, 10), '#94a3b8', sx * 0.2, 0.32, 0));
+    g.add(mesh(new THREE.BoxGeometry(0.3, 0.14, 0.44), '#334155', sx * 0.2, 0.07, 0.06));
+  }
+  g.add(mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.42, 8), '#94a3b8', 0, 2.42, 0));
+  const bulb = mesh(new THREE.SphereGeometry(0.13, 12, 12), '#f472b6', 0, 2.68, 0);
+  (bulb.material as THREE.MeshStandardMaterial).emissive = new THREE.Color('#f472b6'); bulb.name = 'robotBulb'; g.add(bulb);
+  const ring = mesh(new THREE.TorusGeometry(0.85, 0.05, 10, 36), '#22d3ee', 0, 0.06, 0);
+  ring.rotation.x = Math.PI / 2; ring.name = 'robotRing';
+  (ring.material as THREE.MeshStandardMaterial).emissive = new THREE.Color('#0891b2'); g.add(ring);
+  return g;
+}
+
 function makeCollectible(): THREE.Group {
   const g = new THREE.Group();
   const arc = mesh(new THREE.TorusGeometry(0.3, 0.1, 10, 18, Math.PI * 1.25), '#fde047');
@@ -384,8 +416,36 @@ export default function Game3D() {
   const mountRef = useRef<HTMLDivElement>(null);
   const keysRef = useRef<Record<string, boolean>>({});
   const touchRef = useRef({ x: 0, z: 0, jump: false, fire: false });
-  const commandRef = useRef<{ start?: number; pause?: boolean }>({});
-  const [hud, setHud] = useState<Hud>({ score: 0, bananas: 0, level: 1, hp: 3, status: 'idle', message: '', countdown: 0, introId: 0, progress: loadProgress() });
+  const commandRef = useRef<{ start?: number; pause?: boolean; rebuild?: boolean }>({});
+  const modeRef = useRef<GameMode>('plataforma');
+  const [mode, setMode] = useState<GameMode>('plataforma');
+  const freezeRef = useRef(false);
+  const bonusRef = useRef(0);
+  const robotNearRef = useRef(false);
+  const [robotOpen, setRobotOpen] = useState(false);
+  const [robotStage, setRobotStage] = useState<'talk' | 'launch' | 'moon'>('talk');
+  const [robotSays, setRobotSays] = useState(ROBOT_GREETING);
+  const [rps, setRps] = useState<{ player?: RpsChoice; robot?: RpsChoice; wins: number; losses: number }>({ wins: 0, losses: 0 });
+  const openRobot = () => { freezeRef.current = true; setRobotStage('talk'); setRobotSays(ROBOT_GREETING); setRobotOpen(true); };
+  const closeRobot = () => { freezeRef.current = false; setRobotOpen(false); };
+  const goToMoon = () => {
+    setRobotStage('launch'); setRobotSays('Segura firme! 3… 2… 1… decolando para a Lua! 🚀');
+    [392, 523, 659, 784, 1047].forEach((f, i) => beep(f, i * 0.14, 0.2, 'square'));
+    window.setTimeout(() => { setRobotStage('moon'); setRobotSays('Chegamos! Gravidade baixinha e vista linda. Agora: pedra, papel ou tesoura? 🌙'); }, 1500);
+  };
+  const playRps = (choice: RpsChoice) => {
+    const robot = robotChoiceFor(Math.random());
+    const outcome = rpsOutcome(choice, robot);
+    if (outcome === 'vitoria') { bonusRef.current += 250; [784, 988, 1319].forEach((f, i) => beep(f, i * 0.09, 0.16, 'square')); }
+    if (outcome === 'derrota') beep(220, 0, 0.25, 'sawtooth');
+    setRps((r) => ({ player: choice, robot, wins: r.wins + (outcome === 'vitoria' ? 1 : 0), losses: r.losses + (outcome === 'derrota' ? 1 : 0) }));
+    setRobotSays(rpsLine(outcome, choice, robot));
+  };
+  const chooseMode = (m: GameMode) => {
+    if (m === modeRef.current) return;
+    modeRef.current = m; setMode(m); commandRef.current.rebuild = true;
+  };
+  const [hud, setHud] = useState<Hud>({ score: 0, bananas: 0, level: 1, hp: 3, status: 'idle', message: '', countdown: 0, introId: 0, progress: loadProgress(), mode: 'plataforma', robotNear: false, sidePct: 0 });
   const [skinId, setSkinId] = useState<string>(() => loadSkinId(loadProgress()));
   const skinRef = useRef(skinId);
   const [showSkins, setShowSkins] = useState(false);
@@ -506,6 +566,8 @@ export default function Game3D() {
     let level = 1, score = 0, bananas = 0, hp = 3, invuln = 0, fireCooldown = 0, stageTimer = 0, time = 0;
     let introTimer = 0, introId = 0; // contagem 3-2-1-VAI + cartão de introdução da fase
     let boxes: Box3D[] = [];
+    let robotGroup: THREE.Group | null = null;
+    let robotPos: Vec3 | null = null;
     let enemies: Enemy3D[] = [];
     let pickups: Pickup[] = [];
     let shots: Shot[] = [];
@@ -514,11 +576,12 @@ export default function Game3D() {
     let yaw = 0;
     const player: PlayerState = { pos: { x: -8.6, y: 0, z: 0 }, vel: { x: 0, y: 0, z: 0 }, onGround: true, coyote: 0, jumpBuffer: 0 };
     const targetPos: Vec3 = { x: 8.4, y: 0, z: 0 };
-    let lastHud = '';
+    let lastHud = ''; let lastMessage = '';
 
-    const emit = (message = '') => {
+    const emit = (message?: string) => {
+      if (message !== undefined) lastMessage = message;
       const boss = enemies.find((e) => e.info.boss && e.alive);
-      const next: Hud = { score, bananas, level, hp, bossHp: boss?.hp, bossName: boss ? `${boss.info.emoji} ${boss.info.name}` : undefined, bossMax: boss?.maxHp, status, message, countdown: status === 'countdown' ? Math.max(1, Math.ceil(introTimer / 0.45)) : 0, introId, progress };
+      const next: Hud = { score, bananas, level, hp, bossHp: boss?.hp, bossName: boss ? `${boss.info.emoji} ${boss.info.name}` : undefined, bossMax: boss?.maxHp, status, message: lastMessage, countdown: status === 'countdown' ? Math.max(1, Math.ceil(introTimer / 0.45)) : 0, introId, progress, mode: modeRef.current, robotNear: robotNearRef.current, sidePct: Math.round(sideProgress(player.pos.x) * 50) * 2 };
       const key = JSON.stringify(next);
       if (key !== lastHud) { lastHud = key; setHud(next); }
     };
@@ -532,7 +595,7 @@ export default function Game3D() {
       scene.remove(world);
       world.traverse((o) => { if (o instanceof THREE.Mesh) { o.geometry.dispose(); (o.material as THREE.Material).dispose(); } });
       world = new THREE.Group(); scene.add(world);
-      boxes = boxesForLevel(info.platforms);
+      boxes = modeRef.current === 'plataforma' ? sideBoxes(boxesForLevel(info.platforms)) : boxesForLevel(info.platforms);
       enemies = []; pickups = []; shots = [];
 
       // Chão distante + plataformas com topo de grama e laterais de terra/pedra.
@@ -564,7 +627,7 @@ export default function Game3D() {
       for (const b of boxes) {
         const n = Math.max(1, Math.floor(b.w / 3));
         for (let i = 0; i < n; i++) {
-          const pos = { x: b.cx - b.w / 2 + (i + 1) * (b.w / (n + 1)), y: b.top + 0.75, z: b.cz + ((i % 2) ? 1 : -1) * 0.8 };
+          const pos = { x: b.cx - b.w / 2 + (i + 1) * (b.w / (n + 1)), y: b.top + 0.75, z: modeRef.current === 'plataforma' ? 0 : b.cz + ((i % 2) ? 1 : -1) * 0.8 };
           const group = makeCollectible(); group.position.set(pos.x, pos.y, pos.z);
           world.add(group); pickups.push({ group, pos, taken: false });
         }
@@ -581,6 +644,17 @@ export default function Game3D() {
         group.position.set(pos.x, pos.y, pos.z); world.add(group);
         enemies.push({ group, pos, info, hp: info.hp, maxHp: info.hp, dir: i % 2 ? 1 : -1, minX: info.boss ? -8.5 : b.cx - b.w / 2 + 0.7, maxX: info.boss ? 8.8 : b.cx + b.w / 2 - 0.7, baseY: pos.y, baseZ: pos.z, phase: rand() * 6.28, alive: true });
       });
+      // Bandeira da chegada (fim da pista, à direita) + robô lunar em alguns cenários.
+      const pole = mesh(new THREE.CylinderGeometry(0.06, 0.06, 3.4, 10), '#e2e8f0', FLAG_X, 1.7, 0); world.add(pole);
+      const flag = mesh(new THREE.BoxGeometry(1.15, 0.72, 0.06), '#facc15', FLAG_X + 0.62, 3.0, 0); flag.name = 'goalFlag'; world.add(flag);
+      world.add(mesh(new THREE.SphereGeometry(0.16, 12, 12), '#f472b6', FLAG_X, 3.5, 0));
+      robotGroup = null; robotPos = null; robotNearRef.current = false;
+      if (robotInLevel(level)) {
+        robotGroup = makeRobot();
+        robotPos = { x: ROBOT_X, y: 0, z: modeRef.current === 'plataforma' ? 0 : 1.9 };
+        robotGroup.position.set(robotPos.x, robotPos.y, robotPos.z);
+        world.add(robotGroup);
+      }
       player.pos = { x: -8.6, y: 0, z: 0 }; player.vel = { x: 0, y: 0, z: 0 }; player.onGround = true;
       targetPos.x = 8.4; targetPos.y = 0; targetPos.z = 0;
       pineapple.visible = level < 10;
@@ -627,6 +701,8 @@ export default function Game3D() {
       time += dt;
       if (commandRef.current.start) { const l = commandRef.current.start; commandRef.current.start = undefined; start(l); }
       if (commandRef.current.pause) { commandRef.current.pause = false; if (status === 'playing') status = 'paused'; else if (status === 'paused') status = 'playing'; emit(); }
+      if (commandRef.current.rebuild) { commandRef.current.rebuild = false; buildStage(level); emit(modeRef.current === 'plataforma' ? 'Modo plataforma: avance para a direita até a bandeira! 🏁' : 'Modo 3D livre: ande em todas as direções!'); }
+      if (bonusRef.current) { score += bonusRef.current; bonusRef.current = 0; emit('Pontos lunares do robô adicionados! 🌙'); }
 
       if (status === 'stageClear') {
         stageTimer -= dt;
@@ -645,10 +721,10 @@ export default function Game3D() {
       particles.rotation.y = time * 0.03;
       particles.position.y = -((time * 0.55) % 3);
 
-      if (status === 'playing') {
+      if (status === 'playing' && !freezeRef.current) {
         const k = keysRef.current;
         let ix = ((k['d'] || k['arrowright']) ? 1 : 0) - ((k['a'] || k['arrowleft']) ? 1 : 0) + touchRef.current.x;
-        let iz = ((k['s'] || k['arrowdown']) ? 1 : 0) - ((k['w'] || k['arrowup']) ? 1 : 0) + touchRef.current.z;
+        let iz = modeRef.current === 'plataforma' ? 0 : ((k['s'] || k['arrowdown']) ? 1 : 0) - ((k['w'] || k['arrowup']) ? 1 : 0) + touchRef.current.z;
         // Movimento relativo à câmera (yaw por arrastar ou Q/E).
         if (k['q']) yaw += dt * 1.8;
         if (k['e']) yaw -= dt * 1.8;
@@ -658,6 +734,7 @@ export default function Game3D() {
         const jumpPressed = jumpHeld && !(animate as any)._jumpWas;
         (animate as any)._jumpWas = jumpHeld;
         stepPlayer(player, { x: rx, z: rz, jumpPressed, jumpHeld }, boxes, dt);
+        if (modeRef.current === 'plataforma') { player.pos.z = 0; player.vel.z = 0; }
         if (Math.hypot(rx, rz) > 0.1) facing.set(rx, rz).normalize();
         if (player.pos.y < -7) { hp -= 1; invuln = 1; player.pos = { x: -8.6, y: 0.2, z: 0 }; player.vel.y = 0; if (hp <= 0) status = 'gameOver'; emit('Você caiu!'); }
 
@@ -774,6 +851,7 @@ export default function Game3D() {
 
         if (level < 10) {
           fleeStep(targetPos, player.pos, dt, 3.1 + level * 0.12);
+          if (modeRef.current === 'plataforma') { targetPos.z = 0; targetPos.x = Math.max(7.6, Math.min(8.9, targetPos.x)); }
           pineapple.position.set(targetPos.x, targetPos.y + Math.abs(Math.sin(time * 7)) * 0.22, targetPos.z);
           pineapple.rotation.y += dt * 2.2;
           if (distance3D({ x: player.pos.x, y: player.pos.y + 0.7, z: player.pos.z }, { x: targetPos.x, y: 0.8, z: targetPos.z }) < 1.05) {
@@ -803,6 +881,22 @@ export default function Game3D() {
       const cape = hero.getObjectByName('cape');
       if (cape) cape.rotation.x = Math.sin(time * 4) * 0.12;
 
+      // Robô lunar: flutua, acena e chama para conversar quando a banana chega perto.
+      if (robotGroup && robotPos) {
+        robotGroup.position.y = robotPos.y + Math.abs(Math.sin(time * 2.4)) * 0.16;
+        robotGroup.rotation.y = player.pos.x >= robotPos.x ? Math.PI / 2 : -Math.PI / 2;
+        const wave = robotGroup.getObjectByName('robotArmR');
+        if (wave) wave.rotation.z = -2.2 + Math.sin(time * 7) * 0.55;
+        const ring = robotGroup.getObjectByName('robotRing');
+        if (ring) { const pu = 1 + Math.sin(time * 4) * 0.16; ring.scale.set(pu, pu, 1); }
+        const bulb = robotGroup.getObjectByName('robotBulb');
+        if (bulb) bulb.scale.setScalar(1 + Math.sin(time * 6) * 0.25);
+        const near = status === 'playing' && Math.abs(player.pos.x - robotPos.x) < 2.1 && Math.abs(player.pos.z - robotPos.z) < 2.1;
+        if (near !== robotNearRef.current) { robotNearRef.current = near; emit(); }
+      }
+      const goalFlag = world.getObjectByName('goalFlag');
+      if (goalFlag) goalFlag.rotation.y = Math.sin(time * 5) * 0.28;
+      if (status === 'playing') emit();
       // Animação do herói: corrida, pulo e piscada ao tomar dano.
       hero.position.set(player.pos.x, player.pos.y, player.pos.z);
       hero.rotation.y = Math.atan2(facing.x, facing.y) - Math.PI / 2;
@@ -837,6 +931,11 @@ export default function Game3D() {
         const a = time * 0.22;
         camera.position.lerp(new THREE.Vector3(Math.sin(a) * 12.5, 5.4 + Math.sin(time * 0.5) * 1.1, Math.cos(a) * 12.5), 0.045);
         camera.lookAt(0, 1.1, 0);
+      } else if (modeRef.current === 'plataforma' && status !== 'countdown') {
+        // Câmera lateral clássica: acompanha a banana da esquerda para a direita.
+        const camX = Math.max(-6.4, Math.min(7.2, player.pos.x + 1.6));
+        camera.position.lerp(new THREE.Vector3(camX, 4.1 + player.pos.y * 0.25, 13.2), 0.08);
+        camera.lookAt(camX, 1.7, 0);
       } else {
         const camTarget = new THREE.Vector3(player.pos.x, player.pos.y + 1.3, player.pos.z);
         const desired = new THREE.Vector3(
@@ -856,6 +955,7 @@ export default function Game3D() {
       keysRef.current[key] = true;
       if ([' ', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(key)) e.preventDefault();
       if (key === 'p' || key === 'escape') commandRef.current.pause = true;
+      if (key === 't' && robotNearRef.current && status === 'playing') openRobot();
       if (key === 'enter' && status !== 'playing' && status !== 'countdown') commandRef.current.start = 1;
     };
     const up = (e: KeyboardEvent) => { keysRef.current[e.key.toLowerCase()] = false; };
@@ -972,6 +1072,20 @@ export default function Game3D() {
       {hud.message && hud.status === 'playing' && (
         <div className="pointer-events-none absolute left-1/2 top-24 z-20 -translate-x-1/2 rounded-full bg-black/55 px-4 py-1.5 text-sm font-bold text-white backdrop-blur">{hud.message}</div>
       )}
+      {hud.mode === 'plataforma' && hud.status === 'playing' && (
+        <div className="pointer-events-none absolute inset-x-0 top-[5.5rem] z-20 mx-auto w-[min(34rem,80vw)]">
+          <div className="flex items-center gap-2 text-sm"><span>🍌</span>
+            <div className="h-3 flex-1 overflow-hidden rounded-full border border-white/30 bg-black/50">
+              <div className="h-full rounded-full bg-gradient-to-r from-yellow-300 to-emerald-400 transition-all" style={{ width: `${hud.sidePct}%` }} />
+            </div><span>🏁🍍</span>
+          </div>
+        </div>
+      )}
+      {hud.robotNear && hud.status === 'playing' && !robotOpen && (
+        <button onClick={openRobot} className="absolute left-1/2 top-36 z-30 -translate-x-1/2 animate-bounce rounded-full border border-cyan-300/60 bg-slate-900/85 px-5 py-2.5 font-black text-cyan-200 shadow-[0_0_36px_rgba(34,211,238,0.5)] backdrop-blur">
+          🤖 Conversar com o robô (T)
+        </button>
+      )}
       <button onClick={() => { commandRef.current.pause = true; }} className="absolute right-4 top-28 z-30 rounded-xl bg-black/45 px-3 py-2 text-sm font-black text-white backdrop-blur" aria-label="Pausar">
         {hud.status === 'paused' ? '▶' : '⏸'}
       </button>
@@ -983,9 +1097,9 @@ export default function Game3D() {
       {hud.status === 'playing' && (
         <div className="absolute inset-x-0 bottom-0 z-20 flex items-end justify-between p-4 pb-[calc(env(safe-area-inset-bottom,0px)+1rem)]">
           <div className="grid grid-cols-3 gap-2">
-            <span /><button className={btn} aria-label="Para longe" {...press({ z: -1 })}>▲</button><span />
+            <span />{hud.mode === 'plataforma' ? <span /> : <button className={btn} aria-label="Para longe" {...press({ z: -1 })}>▲</button>}<span />
             <button className={btn} aria-label="Esquerda" {...press({ x: -1 })}>◀</button>
-            <button className={btn} aria-label="Para perto" {...press({ z: 1 })}>▼</button>
+            {hud.mode === 'plataforma' ? <span /> : <button className={btn} aria-label="Para perto" {...press({ z: 1 })}>▼</button>}
             <button className={btn} aria-label="Direita" {...press({ x: 1 })}>▶</button>
           </div>
           <div className="flex items-end gap-3">
@@ -1091,11 +1205,15 @@ export default function Game3D() {
                     : 'Capture o abacaxi fugitivo em 10 fases 3D, colete bananas, mate os monstros híbridos e derrote os três chefões.'}
                 </p>
                 <div className="mx-auto mt-6 grid max-w-lg grid-cols-3 gap-3 text-white">
-                  {[['Mover', 'W A S D'], ['Pular', 'ESPAÇO'], ['Atirar', 'F']].map(([a, b], i) => (
+                  {(mode === 'plataforma' ? [['Avançar', 'A ◀ ▶ D'], ['Pular', 'ESPAÇO'], ['Atirar / Robô', 'F / T']] : [['Mover', 'W A S D'], ['Pular', 'ESPAÇO'], ['Atirar / Robô', 'F / T']]).map(([a, b], i) => (
                     <div key={a} className="bc-rise rounded-2xl bg-black/40 p-3 backdrop-blur" style={{ animationDelay: `${1.05 + i * 0.12}s` }}><div className="text-[10px] font-black uppercase text-emerald-300">{a}</div><div className="font-black">{b}</div></div>
                   ))}
                 </div>
-                <p className="bc-rise mt-3 text-xs font-bold text-white/60" style={{ animationDelay: '1.45s' }}>Arraste para girar a câmera · Q/E também gira · P pausa · no celular use os botões</p>
+                <p className="bc-rise mt-3 text-xs font-bold text-white/60" style={{ animationDelay: '1.45s' }}>{mode === 'plataforma' ? 'Plataforma 3D: avance da esquerda para a direita até a bandeira 🏁 · 🤖 robô nas fases 2, 4, 7 e 9 leva você à Lua' : 'Arraste para girar a câmera · Q/E também gira · P pausa · no celular use os botões'}</p>
+                <div className="bc-rise mx-auto mt-4 flex max-w-md justify-center gap-2" style={{ animationDelay: '1.5s' }} role="group" aria-label="Modo de jogo">
+                  <button onClick={() => chooseMode('plataforma')} className={`flex-1 rounded-2xl px-4 py-3 font-black transition ${mode === 'plataforma' ? 'bg-yellow-300 text-emerald-950 shadow-[0_12px_36px_rgba(250,204,21,0.45)]' : 'border border-white/25 bg-black/40 text-white/70'}`}>➡️ Plataforma 3D</button>
+                  <button onClick={() => chooseMode('livre')} className={`flex-1 rounded-2xl px-4 py-3 font-black transition ${mode === 'livre' ? 'bg-yellow-300 text-emerald-950 shadow-[0_12px_36px_rgba(250,204,21,0.45)]' : 'border border-white/25 bg-black/40 text-white/70'}`}>🧭 3D livre</button>
+                </div>
                 <div className="bc-rise mt-7 flex flex-wrap justify-center gap-4" style={{ animationDelay: '1.55s' }}>
                   <button onClick={() => { if (hud.status === 'paused') commandRef.current.pause = true; else startGame(1); }}
                     className="bc-btn rounded-2xl bg-gradient-to-r from-yellow-300 via-emerald-400 to-emerald-500 px-10 py-5 text-xl font-black uppercase tracking-widest text-emerald-950 shadow-[0_20px_50px_rgba(52,211,153,0.45)] transition hover:scale-110 hover:-rotate-1 active:scale-95">
@@ -1113,6 +1231,47 @@ export default function Game3D() {
                 </div>
               </>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Robô lunar: conversa, viagem à Lua e pedra-papel-tesoura */}
+      {robotOpen && (
+        <div className="absolute inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/70 p-4 backdrop-blur-sm" role="dialog" aria-label="Conversar com o robô">
+          <div className={`w-full max-w-lg rounded-[2rem] border p-6 text-center shadow-2xl transition-colors ${robotStage === 'talk' ? 'border-cyan-300/50 bg-slate-900/95' : 'border-indigo-300/60 bg-indigo-950/95'}`}>
+            <div className="text-7xl" style={{ animation: robotStage === 'launch' ? 'bc-count 1.4s ease-in both' : 'bc-float 2.4s ease-in-out infinite' }}>
+              {robotStage === 'talk' ? '🤖' : robotStage === 'launch' ? '🚀🍌🤖' : '🌙🤖🍌'}
+            </div>
+            <h2 className="mt-2 text-2xl font-black italic text-white">{robotStage === 'moon' ? 'NA LUA!' : ROBOT_NAME}</h2>
+            <p className="mx-auto mt-3 max-w-md rounded-2xl bg-white/10 px-4 py-3 font-bold leading-snug text-cyan-100">{robotSays}</p>
+            {robotStage === 'talk' && (
+              <div className="mt-5 grid gap-2">
+                {ROBOT_DIALOGUE.map((d) => (
+                  <button key={d.ask} onClick={() => setRobotSays(d.answer)} className="rounded-xl border border-cyan-300/40 bg-cyan-400/10 px-4 py-2.5 font-black text-cyan-200 transition hover:scale-[1.03]">💬 {d.ask}</button>
+                ))}
+                <button onClick={goToMoon} className="rounded-xl bg-gradient-to-r from-indigo-400 to-cyan-300 px-4 py-3.5 text-lg font-black uppercase tracking-wide text-slate-950 transition hover:scale-[1.03]">🚀 Vamos para a Lua!</button>
+              </div>
+            )}
+            {robotStage === 'moon' && (
+              <>
+                <div className="mt-4 flex items-center justify-center gap-4 text-5xl" aria-live="polite">
+                  <span>{rps.player ? RPS_CHOICES.find((c) => c.id === rps.player)!.emoji : '🍌'}</span>
+                  <span className="text-xl font-black text-white/60">VS</span>
+                  <span>{rps.robot ? RPS_CHOICES.find((c) => c.id === rps.robot)!.emoji : '🤖'}</span>
+                </div>
+                <div className="mt-2 font-black text-yellow-300">Você {rps.wins} × {rps.losses} Robô · vitória vale +250 🌙</div>
+                <div className="mt-4 grid grid-cols-3 gap-2">
+                  {RPS_CHOICES.map((c) => (
+                    <button key={c.id} onClick={() => playRps(c.id)} className="rounded-2xl border border-white/25 bg-white/10 px-2 py-3 font-black text-white transition hover:scale-105 active:scale-95">
+                      <span className="block text-4xl">{c.emoji}</span>{c.label}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+            <button onClick={closeRobot} disabled={robotStage === 'launch'} className="mt-5 rounded-xl bg-black/40 px-6 py-2.5 text-sm font-black uppercase tracking-widest text-white/80 disabled:opacity-40">
+              {robotStage === 'moon' ? '🌍 Voltar para a selva' : 'Voltar ao jogo'}
+            </button>
           </div>
         </div>
       )}
