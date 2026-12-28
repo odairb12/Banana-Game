@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import Game3D from './components/Game3D';
+import Game from './game/Game';
 import ErrorBoundary from './components/ErrorBoundary';
 import { bootStep, installDebug } from './debug';
 
@@ -15,7 +15,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <div className="w-full h-dvh min-h-dvh bg-stone-950 overflow-hidden">
-        <Game3D />
+        <Game />
       </div>
     </ErrorBoundary>
   );
