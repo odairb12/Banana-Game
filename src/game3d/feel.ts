@@ -13,6 +13,54 @@ export function approach(current: number, target: number, maxDelta: number): num
   return Math.max(target, current - Math.abs(maxDelta));
 }
 
+export function clamp(v: number, lo: number, hi: number): number {
+  return Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : lo;
+}
+
+/** 0 antes de `a`, 1 depois de `b`, curva suave (sem quina) no meio. */
+export function smoothstep(a: number, b: number, v: number): number {
+  const t = clamp01((v - a) / (b - a));
+  return t * t * (3 - 2 * t);
+}
+
+export function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * clamp01(t);
+}
+
+/**
+ * Amortecimento exponencial independente da taxa de quadros: a pose
+ * persegue o alvo sem nunca teleportar (era o "duro": cada troca de
+ * estado — chão/ar, idle/corrida, derrapagem — entrava num quadro só).
+ */
+export function damp(current: number, target: number, rate: number, dt: number): number {
+  if (!(dt > 0)) return current;
+  return lerp(current, target, 1 - Math.exp(-Math.max(0, rate) * dt));
+}
+
+/** Como `damp`, mas pelo caminho angular mais curto (virar 180° gira, não pisca). */
+export function dampAngle(current: number, target: number, rate: number, dt: number): number {
+  let diff = (target - current) % (Math.PI * 2);
+  if (diff > Math.PI) diff -= Math.PI * 2;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return current + diff * (dt > 0 ? 1 - Math.exp(-Math.max(0, rate) * dt) : 0);
+}
+
+export interface Spring { x: number; v: number }
+
+/**
+ * Mola subamortecida (follow-through): passa um pouco do alvo e volta,
+ * como casca/braço de verdade. Integração semi-implícita estável.
+ */
+export function springStep(s: Spring, target: number, stiffness: number, damping: number, dt: number): Spring {
+  const steps = Math.max(1, Math.min(4, Math.ceil(dt / (1 / 120))));
+  const h = Math.min(dt, 1 / 20) / steps;
+  for (let i = 0; i < steps; i++) {
+    s.v += ((target - s.x) * stiffness - s.v * damping) * h;
+    s.x += s.v * h;
+  }
+  return s;
+}
+
 // ---------------------------------------------------------------- pose
 export interface HeroPoseInput {
   /** Velocidade horizontal normalizada 0..1 (0 parado, 1 correndo). */
@@ -24,56 +72,117 @@ export interface HeroPoseInput {
   skidding: boolean;
   /** Fase do ciclo de corrida (radianos, avança com a distância). */
   runPhase: number;
-  /** Squash de pouso restante 0..1 (1 = acabou de pousar forte). */
+  /**
+   * Squash de pouso (mola): 1 = acabou de pousar forte; pode ficar
+   * levemente negativo no repique (overshoot) antes de assentar.
+   */
   landSquash: number;
   time: number;
+  /** 0 no chão → 1 no ar (amortecido por quem chama; padrão: seco). */
+  airBlend?: number;
+  /** 0 → 1 derrapando (amortecido por quem chama; padrão: seco). */
+  skidBlend?: number;
+  /** Antecipação 0..1: agacha um instante antes de esticar no pulo. */
+  anticipation?: number;
 }
 
 export interface HeroPose {
   armL: number; armR: number; legL: number; legR: number;
   /** Inclinação do corpo para a frente (rad). */
   lean: number;
+  /** Balanço lateral do corpo (rad): peso trocando de pé / idle vivo. */
+  roll: number;
   /** Sobe-e-desce do corpo correndo (unidades). */
   bob: number;
   scaleX: number; scaleY: number;
 }
 
+/**
+ * Pose-alvo contínua: nenhum canal troca de valor num quadro só.
+ * Idle↔corrida mistura pela velocidade, subida↔queda mistura pela
+ * velocidade vertical, chão↔ar e derrapagem entram por pesos
+ * amortecidos — e quem chama ainda passa o resultado por `blendPose`.
+ */
 export function heroPose(i: HeroPoseInput): HeroPose {
   const speed = clamp01(i.speed01);
-  const swing = Math.sin(i.runPhase) * (0.25 + 0.75 * speed);
-  let armL = swing, armR = -swing, legL = -swing * 0.9, legR = swing * 0.9;
-  let lean = speed * 0.16; // corpo inclinado na corrida, como no Mario
-  let bob = i.onGround ? Math.abs(Math.cos(i.runPhase)) * 0.09 * speed : 0;
+  const airW = clamp01(i.airBlend ?? (i.onGround ? 0 : 1));
+  const skidW = clamp01(i.skidBlend ?? (i.skidding ? 1 : 0)) * (1 - airW);
+  const anticipation = clamp01(i.anticipation ?? 0);
 
-  if (!i.onGround) {
-    // Pose de pulo: braços para cima, pernas recolhidas/esticadas
-    // conforme sobe (esticado) ou cai (preparando o pouso).
-    const rising = i.velY > 1.5;
-    armL = rising ? -2.5 : -1.7;
-    armR = rising ? -2.1 : -2.3;
-    legL = rising ? 0.55 : 0.25;
-    legR = rising ? -0.35 : 0.7;
-    lean = 0.08 + clamp01(Math.abs(i.velY) / 14) * 0.1;
-    bob = 0;
-  } else if (i.skidding) {
-    // Derrapagem: corpo para trás, braços abertos para frear.
-    armL = -1.9; armR = 1.2; legL = 0.7; legR = -0.5;
-    lean = -0.28;
-  } else if (speed < 0.05) {
-    // Idle vivo: respiração + balanço leve dos braços (nunca estátua).
-    const breathe = Math.sin(i.time * 2.4);
-    armL = breathe * 0.08; armR = -breathe * 0.08;
-    legL = 0; legR = 0; lean = 0;
-    bob = breathe * 0.02;
+  // Corrida: pernas no ritmo da fase, braços atrasados (follow-through
+  // secundário) e amplitude que nasce da velocidade, sem degrau.
+  const stride = 0.18 + 0.92 * speed;
+  const legSwing = Math.sin(i.runPhase) * stride;
+  const armSwing = Math.sin(i.runPhase - 0.65) * stride * 0.92;
+  // Idle vivo: respiração, braços fora de fase e peso trocando de pé.
+  const breathe = Math.sin(i.time * 2.2);
+  const weightShift = Math.sin(i.time * 0.85);
+  const runW = smoothstep(0.02, 0.3, speed);
+
+  let armL = lerp(breathe * 0.1 + weightShift * 0.05, armSwing, runW);
+  let armR = lerp(Math.sin(i.time * 2.2 + 0.7) * -0.1 + weightShift * 0.05, -armSwing, runW);
+  let legL = lerp(weightShift * 0.04, -legSwing * 0.95, runW);
+  let legR = lerp(-weightShift * 0.04, legSwing * 0.95, runW);
+  let lean = lerp(breathe * 0.015, 0.05 + speed * 0.17, runW);
+  let roll = lerp(weightShift * 0.045, Math.sin(i.runPhase) * 0.055 * speed, runW);
+  // Bob sem quina: sin² em vez de |cos| (que tinha vértice a cada passo).
+  let bob = lerp(breathe * 0.022, (0.5 - 0.5 * Math.cos(i.runPhase * 2)) * 0.1 * speed, runW);
+
+  // Derrapagem entra/sai misturada, não como pose trocada.
+  if (skidW > 0) {
+    armL = lerp(armL, -1.9, skidW); armR = lerp(armR, 1.25, skidW);
+    legL = lerp(legL, 0.72, skidW); legR = lerp(legR, -0.52, skidW);
+    lean = lerp(lean, -0.3, skidW); roll = lerp(roll, 0.08, skidW);
+    bob = lerp(bob, -0.05, skidW);
+  }
+
+  // Ar: subida (esticado, braços altos) ↔ queda (preparando o pouso)
+  // misturadas continuamente pela velocidade vertical — sem o corte
+  // seco que existia ao cruzar velY = 1.5 no ápice.
+  if (airW > 0) {
+    const rising = smoothstep(-3.5, 4.5, i.velY);
+    const airArmL = lerp(-1.65, -2.55, rising);
+    const airArmR = lerp(-2.35, -2.05, rising);
+    const airLegL = lerp(0.28, 0.6, rising);
+    const airLegR = lerp(0.75, -0.4, rising);
+    const airLean = lerp(0.16, 0.04, rising) + clamp01(Math.abs(i.velY) / 16) * 0.06;
+    armL = lerp(armL, airArmL, airW); armR = lerp(armR, airArmR, airW);
+    legL = lerp(legL, airLegL, airW); legR = lerp(legR, airLegR, airW);
+    lean = lerp(lean, airLean, airW);
+    roll = lerp(roll, Math.sin(i.time * 3.1) * 0.03, airW);
+    bob = lerp(bob, 0, airW);
   }
 
   // Squash & stretch: estica no ar conforme a velocidade vertical,
-  // achata no pouso proporcional ao impacto.
-  const airStretch = i.onGround ? 0 : Math.min(0.18, Math.abs(i.velY) * 0.013);
-  const squash = clamp01(i.landSquash) * 0.32;
-  const scaleY = 1 + airStretch - squash;
-  const scaleX = 1 - airStretch * 0.7 + squash * 0.8;
-  return { armL, armR, legL, legR, lean, bob, scaleX, scaleY };
+  // achata no pouso (mola permite repique negativo) e agacha na
+  // antecipação do pulo antes de esticar.
+  const airStretch = airW * Math.min(0.18, Math.abs(i.velY) * 0.013);
+  const squash = clamp(i.landSquash, -0.4, 1) * 0.32;
+  const crouch = anticipation * 0.13;
+  const breatheScale = (1 - runW) * (1 - airW) * breathe * 0.016;
+  const scaleY = 1 + airStretch - squash - crouch + breatheScale;
+  const scaleX = 1 - airStretch * 0.7 + squash * 0.8 + crouch * 0.75 - breatheScale * 0.6;
+  lean += anticipation * 0.12;
+  bob -= crouch * 0.35;
+  return { armL, armR, legL, legR, lean, roll, bob, scaleX, scaleY };
+}
+
+/**
+ * Suaviza a pose aplicada quadro a quadro (taxas por canal: membros
+ * rápidos para não matar o ciclo, tronco mais lento para dar peso).
+ */
+export function blendPose(prev: HeroPose, target: HeroPose, dt: number): HeroPose {
+  return {
+    armL: damp(prev.armL, target.armL, 21, dt),
+    armR: damp(prev.armR, target.armR, 21, dt),
+    legL: damp(prev.legL, target.legL, 23, dt),
+    legR: damp(prev.legR, target.legR, 23, dt),
+    lean: damp(prev.lean, target.lean, 11, dt),
+    roll: damp(prev.roll, target.roll, 11, dt),
+    bob: damp(prev.bob, target.bob, 19, dt),
+    scaleX: damp(prev.scaleX, target.scaleX, 24, dt),
+    scaleY: damp(prev.scaleY, target.scaleY, 24, dt),
+  };
 }
 
 /** Squash inicial do pouso a partir da velocidade de impacto. */

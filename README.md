@@ -32,7 +32,33 @@ com o cenário, trocando na virada do compasso ao mudar de fase:
   duplo e acordes diminutos.
 
 No menu a trilha é só ambiente (pad + arpejo); jogando, a bateria entra;
-pausado, ela abaixa. Botão 🔊/🔇 no HUD silencia (preferência salva).
+pausado, ela abaixa. A intensidade é **adaptativa**: chefão vivo/perto/
+caindo, perigo próximo, HP baixo e combo quente sobem as camadas
+(contratempo, arpejo denso, coração extra) com transição suave; na Lua
+a trilha vira lenta e espaçada (72 BPM). Botão 🔊/🔇 no HUD silencia
+tudo — música, efeitos e ambiente — com preferência salva.
+
+## Sonoplastia 🎚️
+
+Efeitos 100% procedurais (`src/game3d/ultraAudio.ts`, zero assets, sons
+originais): camadas corpo+sub+brilho, reverb por convolução gerada,
+compressor+limiter no master e **ducking** (dano/vitória abrem espaço
+na trilha, que volta macia). O som responde ao gameplay:
+
+- **Passos por superfície e velocidade** — grama, folhas, madeira,
+  pedra, areia/cinza e poeira lunar abafada; a passada abre correndo e
+  o pé alterna o pan.
+- **Pulo/pouso/derrapagem suaves** — pitch pela força do salto, baque
+  pela velocidade de queda e material do chão, skid sem clique.
+- **Coleta em combo** — arpejo pentatônico crescente (marco de combo
+  ganha acorde), pisada em cadeia sobe a escala.
+- **Ambiente selva/Lua** — vento, folhas e chirps esparsos na selva;
+  hum grave e brilhos raros na Lua; vento grave sem chirp no chefão.
+- Robô com beeps expressivos, pedra-papel-tesoura com suspense/
+  coração/revelação, contagem 3-2-1-VAI, fanfarras próprias.
+- **Mobile**: teto de vozes por aparelho (10–24) com roubo por
+  prioridade e cooldown por efeito; aba oculta descarta tudo sem
+  enfileirar — voltar do segundo plano nunca despeja backlog.
 
 ## Skins de combate 🥷👑
 
@@ -83,7 +109,13 @@ O painel 🐊🦁 Monstros no menu lista todos.
   variável), fuga do abacaxi, pontuação.
 - `src/game3d/levels.ts` — as 10 fases originais com tema 3D próprio.
 - `src/game3d/music.ts` — trilha procedural por cenário (encantada/macabra/
-  chefe), padrão musical puro e testável + motor WebAudio com scheduler.
+  chefe/Lua), intensidade adaptativa e ducking; padrão puro e testável.
+- `src/game3d/ultraAudio.ts` — SFX/ambiente procedurais (passos por
+  superfície, combo, robô, RPS), pool de vozes com teto mobile, mudo
+  consistente e anti-backlog; planos puros e testáveis.
+- `src/game3d/framing.ts` — enquadramento plataforma de console:
+  FOV 48, câmera afastada por proporção da tela (retrato/paisagem),
+  herói pequeno no quadro, lookahead pela direção (puro e testável).
 - `src/game3d/skins.ts` — catálogo das skins de combate, desbloqueio por
   progresso e persistência (puro e testável).
 - `src/components/Game3D.tsx` — cena Three.js: herói banana, abacaxi,

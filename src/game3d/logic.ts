@@ -60,6 +60,31 @@ export interface PlayerState {
 }
 export interface InputState { x: number; z: number; jumpPressed: boolean; jumpHeld: boolean }
 
+export type TouchAction = 'left' | 'right' | 'up' | 'down' | 'jump' | 'fire';
+export interface TouchInput { x: number; z: number; jump: boolean; fire: boolean }
+
+/**
+ * Entrada de toque derivada dos ponteiros ativos, na ordem em que
+ * foram pressionados (multitoque de verdade):
+ * - andar + pular + atirar ao mesmo tempo somam;
+ * - esquerda+direita juntas: vale a última pressionada (trocar de
+ *   direção sem soltar o outro dedo funciona — antes o segundo botão
+ *   sobrescrevia o eixo e soltar qualquer um zerava os dois);
+ * - soltar um ponteiro só remove a ação dele.
+ */
+export function touchInputFromPointers(activeInPressOrder: Iterable<TouchAction>): TouchInput {
+  const input: TouchInput = { x: 0, z: 0, jump: false, fire: false };
+  for (const action of activeInPressOrder) {
+    if (action === 'left') input.x = -1;
+    else if (action === 'right') input.x = 1;
+    else if (action === 'up') input.z = -1;
+    else if (action === 'down') input.z = 1;
+    else if (action === 'jump') input.jump = true;
+    else if (action === 'fire') input.fire = true;
+  }
+  return input;
+}
+
 // Fundo sólido da plataforma: o visual desce ~2,2 abaixo do topo (terra),
 // então a parede lateral bloqueia até aí — nada de atravessar.
 export function boxBottom(box: Box3D): number { return box.top - Math.max(box.h, 2.2); }

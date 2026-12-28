@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import * as THREE from 'three';
 import { LEVELS } from '../game3d/levels';
-import { Soundtrack } from '../game3d/music';
+import { Soundtrack, adaptiveIntensity } from '../game3d/music';
+import { UltraAudio, ambientSceneFor, strideLength, surfaceFor } from '../game3d/ultraAudio';
 import { BOSSES, MONSTERS, bossForLevel, rosterForLevel, type MonsterInfo } from '../game3d/monsters';
 import {
   FLAG_X, MOON_BOXES, MOON_PHYSICS, MOON_PICKUPS, MOON_ROBOT_POS, MOON_SPAWN,
@@ -12,7 +13,8 @@ import {
 import { animateMoonScene, makeMoonScene, makeRocket, makeRpsProp } from '../game3d/moonScene';
 import {
   boxesForLevel, clampDt, distance3D, enemyCountForLevel, findClearGroundX, fleeStep, scoreFor, stepPlayer,
-  type Box3D, type PlayerState, type Vec3,
+  touchInputFromPointers,
+  type Box3D, type PlayerState, type TouchAction, type Vec3,
 } from '../game3d/logic';
 import {
   RARITY_COLOR, SKINS, isUnlocked, loadProgress, loadSkinId, newlyUnlocked,
@@ -25,7 +27,11 @@ import { applyMonsterRealism, applyObjectRealism, isCachedMat } from '../game3d/
 import { governorStep, initialTier, maxTierFor, newGovernor, pixelRatioFor, shadowSizeFor, type QualityTier } from '../game3d/perf';
 import { makeEnvironment, makeSkyDome, paletteForLevel, polishMaterials, shadowTypeForTier, softDotTexture } from '../game3d/premiumGraphics';
 import { buildWonderWorld } from '../game3d/wonderWorld';
-import { coinPitch, heroPose, landingSquash, playSfx, type SfxName } from '../game3d/feel';
+import {
+  blendPose, damp, dampAngle, heroPose, landingSquash, springStep,
+  type HeroPose, type Spring,
+} from '../game3d/feel';
+import { BOSS_SCALE, CAMERA_FOV, HERO_SCALE, MONSTER_SCALE, PINEAPPLE_SCALE, ROBOT_SCALE, cameraDistanceForAspect, sideCameraFrame } from '../game3d/framing';
 import { chaosEffects, endChaosEvent, hurtStyle, newChaos, rankFor, registerStyle, styledPoints, tickChaos, type StyleAction } from '../game3d/chaos';
 
 type Status = 'idle' | 'countdown' | 'playing' | 'paused' | 'gameOver' | 'win' | 'stageClear';
@@ -182,13 +188,14 @@ function makeBananaHero(skin: CombatSkin): THREE.Group {
   g.add(body);
   // Talo verde-marrom inclinado, com a ponta cortada clara.
   const stem = mesh(new THREE.CylinderGeometry(0.075, 0.13, 0.42, 7), skin.accessory === 'none' ? '#4d7c0f' : c.accent, -0.02, 2.0, 0);
-  stem.rotation.z = 0.38; g.add(stem);
+  stem.rotation.z = 0.38; stem.name = 'stem'; g.add(stem);
   const stemTop = mesh(new THREE.CylinderGeometry(0.078, 0.078, 0.05, 7), '#d9f99d', -0.1, 2.19, 0);
-  stemTop.rotation.z = 0.38; g.add(stemTop);
+  stemTop.rotation.z = 0.38; stemTop.name = 'stemTop'; g.add(stemTop);
   // Collar de casca aberta: 3 abas dobradas para fora no topo, interior
   // creme — o sinal visual mais forte de "banana" depois da crescente.
-  for (const [ang, tilt] of [[-1.15, 1.0], [0, 1.25], [1.15, 1.0]] as const) {
+  for (const [fi, [ang, tilt]] of [[-1.15, 1.0], [0, 1.25], [1.15, 1.0]].entries()) {
     const flap = new THREE.Group();
+    flap.name = `peel${fi}`; // follow-through: casca atrasa atrás do corpo
     flap.position.set(0.06, 1.8, 0);
     flap.rotation.y = ang;
     const outer = mesh(new THREE.ConeGeometry(0.15, 0.55, 6), c.body, 0.26, -0.2, 0);
@@ -552,7 +559,7 @@ function makeHybrid(info: MonsterInfo): THREE.Group {
   // casca, pele úmida) com relevo, sobre o detalhe anatômico acima.
   applyMonsterRealism(g, info);
   g.name = 'monster';
-  g.scale.setScalar(info.scale);
+  g.scale.setScalar(info.scale * (info.boss ? BOSS_SCALE : MONSTER_SCALE));
   return g;
 }
 
@@ -626,15 +633,15 @@ export default function Game3D() {
   const [robotStage, setRobotStage] = useState<'talk' | 'launch' | 'moon'>('talk');
   const [robotSays, setRobotSays] = useState(ROBOT_GREETING);
   const [rps, setRps] = useState<{ player?: RpsChoice; robot?: RpsChoice; wins: number; losses: number }>({ wins: 0, losses: 0 });
-  const openRobot = () => { if (robotOpenRef.current) return; robotOpenRef.current = true; freezeRef.current = true; setRobotStage('talk'); setRobotSays(ROBOT_GREETING); setRobotOpen(true); };
+  const openRobot = () => { if (robotOpenRef.current) return; ultra().ensureStarted(); ultra().robot('greeting'); robotOpenRef.current = true; freezeRef.current = true; setRobotStage('talk'); setRobotSays(ROBOT_GREETING); setRobotOpen(true); };
   const closeRobot = () => {
     if (robotStage === 'moon') moonCmdRef.current.exit = true; // loop restaura a selva
-    robotTimersRef.current.forEach((t) => window.clearTimeout(t)); robotTimersRef.current = []; robotOpenRef.current = false; freezeRef.current = false; setRobotOpen(false); setRobotStage('talk'); setRpsPhase('idle');
+    robotTimersRef.current.forEach((t) => window.clearTimeout(t)); robotTimersRef.current = []; robotOpenRef.current = false; freezeRef.current = false; setRobotOpen(false); setRobotStage('talk'); setRpsPhase('idle'); ultra().uiBack();
   };
   const goToMoon = () => {
     setRobotStage('launch'); setRobotSays('Segura firme! 3… 2… 1… decolando para a Lua! 🚀');
     moonCmdRef.current.launchAt = performance.now();
-    [392, 523, 659, 784, 1047].forEach((f, i) => beep(f, i * 0.14, 0.2, 'square'));
+    ultra().ensureStarted(); ultra().moonTravel();
     robotTimersRef.current.push(window.setTimeout(() => {
       moonCmdRef.current.enter = true;
       freezeRef.current = false; // na Lua a banana anda e pula (gravidade baixa)
@@ -649,11 +656,11 @@ export default function Game3D() {
     setRps((r) => ({ ...r, player: choice, robot: undefined }));
     setRobotSays('Pedra… papel… tesoura… JÁ! ✊✋✌️');
     moonCmdRef.current.rpsShakeAt = performance.now();
-    [440, 554, 659].forEach((f, i) => beep(f, i * 0.3, 0.14, 'square'));
+    [0, 1, 2].forEach((step) => robotTimersRef.current.push(window.setTimeout(() => ultra().rpsSuspense(step), step * 300)));
     robotTimersRef.current.push(window.setTimeout(() => {
       const outcome = rpsOutcome(choice, robot);
-      if (outcome === 'vitoria') { if (rpsPaidRef.current < 250) { bonusRef.current += 250; rpsPaidRef.current += 250; } [784, 988, 1319].forEach((f, i) => beep(f, i * 0.09, 0.16, 'square')); }
-      if (outcome === 'derrota') beep(220, 0, 0.25, 'sawtooth');
+      if (outcome === 'vitoria' && rpsPaidRef.current < 250) { bonusRef.current += 250; rpsPaidRef.current += 250; }
+      ultra().rpsReveal(outcome, choice); ultra().robot(outcome === 'vitoria' ? 'happy' : outcome === 'derrota' ? 'sad' : 'curious');
       setRps((r) => ({ player: choice, robot, wins: r.wins + (outcome === 'vitoria' ? 1 : 0), losses: r.losses + (outcome === 'derrota' ? 1 : 0) }));
       setRobotSays(outcome === 'vitoria' && rps.wins >= 1 ? 'Você venceu de novo! Os 250 pontos lunares da sessão já foram pagos — agora é pela honra! 🌙' : rpsLine(outcome, choice, robot));
       moonCmdRef.current.rpsReveal = { player: choice, robot };
@@ -673,7 +680,7 @@ export default function Game3D() {
   const chooseSkin = (id: string) => {
     if (!isUnlocked(skinById(id), hud.progress)) return;
     setSkinId(id); skinRef.current = id; saveSkinId(id);
-    [659, 880, 1319].forEach((f, i) => beep(f, i * 0.07, 0.14, 'square'));
+    ultra().ensureStarted(); ultra().powerup();
   };
   const [showStages, setShowStages] = useState(false);
   // Introdução cinematográfica de abertura (pulável) + cartão de fase.
@@ -703,32 +710,22 @@ export default function Game3D() {
     const t = window.setTimeout(() => setLevelCard(0), 2300);
     return () => window.clearTimeout(t);
   }, [hud.introId]);
-  // Jingle sintetizado (sem asset): arpejo rápido ao começar + bip da contagem.
-  const audioRef = useRef<AudioContext | null>(null);
+  // Sonoplastia premium procedural (ultraAudio): única fonte de SFX,
+  // com ducking na trilha e o mesmo mudo do HUD. Zero assets.
+  const ultraRef = useRef<UltraAudio | null>(null);
   const mutedRef = useRef(false);
-  const beep = (freq: number, delay = 0, dur = 0.12, type: OscillatorType = 'triangle') => {
-    if (mutedRef.current) return;
-    try {
-      audioRef.current ??= new (window.AudioContext || (window as any).webkitAudioContext)();
-      const ctx = audioRef.current; if (ctx.state === 'suspended') void ctx.resume(); const osc = ctx.createOscillator(), gain = ctx.createGain();
-      osc.type = type; osc.frequency.value = freq;
-      gain.gain.setValueAtTime(0.12, ctx.currentTime + delay);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + delay + dur);
-      osc.connect(gain).connect(ctx.destination);
-      osc.start(ctx.currentTime + delay); osc.stop(ctx.currentTime + delay + dur);
-    } catch { /* áudio é enfeite: nunca quebra o jogo */ }
+  const ultra = (): UltraAudio => {
+    if (!ultraRef.current) {
+      ultraRef.current = new UltraAudio({ onDuck: (amount, dur) => soundtrackRef.current?.setDuck(amount, dur) });
+      ultraRef.current.setMuted(mutedRef.current, false);
+    }
+    return ultraRef.current;
   };
-  // Efeitos sintetizados estilo plataforma (pulo, moeda, pisada...).
-  const sfx = (name: SfxName, pitch = 1) => {
-    if (mutedRef.current) return;
-    try {
-      audioRef.current ??= new (window.AudioContext || (window as any).webkitAudioContext)();
-      if (audioRef.current.state === 'suspended') void audioRef.current.resume();
-      playSfx(audioRef.current, name, pitch);
-    } catch { /* audio e enfeite */ }
-  };
+  const prevStatusRef = useRef<Status>('idle');
   useEffect(() => {
-    if (hud.status === 'countdown' && hud.countdown > 0) beep(hud.countdown === 1 ? 880 : 520, 0, 0.14, 'square');
+    if (hud.status === 'countdown' && hud.countdown > 0) ultra().countdown(3 - hud.countdown);
+    if (hud.status === 'playing' && prevStatusRef.current === 'countdown') ultra().go();
+    prevStatusRef.current = hud.status;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hud.status, hud.countdown]);
   // Trilha procedural por cenário: encantada nas fases claras, macabra nas
@@ -739,12 +736,18 @@ export default function Game3D() {
     mutedRef.current = muted;
     soundtrackRef.current ??= new Soundtrack();
     soundtrackRef.current.setMuted(muted);
+    ultraRef.current?.setMuted(muted, false); // mudo consistente: música + SFX + ambiente
     if (hud.status === 'countdown' || hud.status === 'playing') soundtrackRef.current.ensureStarted();
-    soundtrackRef.current.setScene(hud.level, hud.status);
-  }, [hud.level, hud.status, muted]);
-  useEffect(() => () => soundtrackRef.current?.dispose(), []);
+    soundtrackRef.current.setScene(hud.level, hud.status, { moon: robotStage === 'moon' });
+  }, [hud.level, hud.status, muted, robotStage]);
+  useEffect(() => () => { soundtrackRef.current?.dispose(); ultraRef.current?.dispose(); }, []);
   const toggleMuted = () => {
-    setMuted((m) => { try { localStorage.setItem('banana-chase-muted', m ? '0' : '1'); } catch { /* sem persistência, sem problema */ } return !m; });
+    const next = !muted;
+    setMuted(next); mutedRef.current = next;
+    try { localStorage.setItem('banana-chase-muted', next ? '1' : '0'); } catch { /* sem persistência, sem problema */ }
+    soundtrackRef.current?.setMuted(next);
+    ultraRef.current?.setMuted(next, false);
+    if (!next) { ultra().ensureStarted(); ultra().uiClick(); }
   };
   const startGame = (atLevel: number) => {
     if (robotOpen) closeRobot();
@@ -753,7 +756,9 @@ export default function Game3D() {
     soundtrackRef.current.setMuted(muted);
     soundtrackRef.current.ensureStarted();
     soundtrackRef.current.setScene(atLevel, 'countdown');
-    [523, 659, 784, 1047].forEach((f, i) => beep(f, i * 0.09, 0.16));
+    ultra().ensureStarted(); ultra().setMuted(muted, false);
+    ultra().setAmbience(ambientSceneFor(atLevel, false), 0.6);
+    ultra().checkpoint();
     commandRef.current.start = atLevel;
   };
 
@@ -794,7 +799,7 @@ export default function Game3D() {
     renderer.domElement.addEventListener('webglcontextrestored', () => blog('info', 'webgl:context-restored'));
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 220);
+    const camera = new THREE.PerspectiveCamera(CAMERA_FOV, 1, 0.1, 260);
     // Primeira qualidade: cúpula de céu em gradiente com halo do sol,
     // ambiente PBR (PMREM) da paleta da fase e luz de contorno colorida
     // — o banho de luz vem do ambiente, então hemi/fill descem e o sol
@@ -812,8 +817,8 @@ export default function Game3D() {
     sun.position.set(8, 16, 7); sun.castShadow = true;
     sun.shadow.mapSize.set(shadowSizeFor(governor.tier), shadowSizeFor(governor.tier));
     sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.03;
-    sun.shadow.camera.left = -11; sun.shadow.camera.right = 11;
-    sun.shadow.camera.top = 11; sun.shadow.camera.bottom = -11;
+    sun.shadow.camera.left = -16; sun.shadow.camera.right = 16;
+    sun.shadow.camera.top = 14; sun.shadow.camera.bottom = -14;
     sun.shadow.camera.near = 1; sun.shadow.camera.far = 45; scene.add(sun.target);
     scene.add(sun);
 
@@ -832,7 +837,7 @@ export default function Game3D() {
       const fresh = newlyUnlocked(before, progress);
       return fresh.length ? `🎉 Skin liberada: ${fresh.map((x) => `${x.emoji} ${x.name}`).join(', ')}!` : '';
     };
-    const pineapple = castAll(makePineapple()); scene.add(pineapple);
+    const pineapple = castAll(makePineapple()); pineapple.scale.setScalar(PINEAPPLE_SCALE); scene.add(pineapple);
     // Chuva de folhas/confete 3D permanente: dá vida à introdução e ao jogo.
     const particleCount = 420;
     const particlePos = new Float32Array(particleCount * 3);
@@ -868,7 +873,17 @@ export default function Game3D() {
     const trailGeo = new THREE.SphereGeometry(0.09, 8, 8);
     let trail: TrailDot[] = [];
     let facing = new THREE.Vector2(1, 0);
-    let runPhase = 0; let landSquashT = 0; let coinCombo = 0; let coinComboAt = -9; let skidWas = false;
+    let runPhase = 0; let coinCombo = 0; let coinComboAt = -9; let skidWas = false;
+    // Animação suave: pose aplicada amortecida, pesos chão/ar e
+    // derrapagem contínuos, squash de pouso em mola (repique),
+    // antecipação do pulo, casca/talo em follow-through e giro do
+    // corpo pelo caminho curto (antes: tudo trocava num quadro só).
+    let poseState: HeroPose | null = null;
+    let airBlend = 0; let skidBlend = 0; let anticipation = 0;
+    let facingAngle = 0;
+    const landSpring: Spring = { x: 0, v: 0 };
+    const peelSpring: Spring = { x: 0, v: 0 };
+    let stepAcc = 0; let stepSide: -1 | 1 = 1; let stompChain = 0; let stompAt = -9; let audioTickAt = -9; let lastAmbientKey = '';
     let chaos = newChaos(1); // Estilo + Eventos do Caos (chaos.ts)
     let yaw = 0;
     const player: PlayerState = { pos: { x: -8.6, y: 0, z: 0 }, vel: { x: 0, y: 0, z: 0 }, onGround: true, coyote: 0, jumpBuffer: 0 };
@@ -895,7 +910,7 @@ export default function Game3D() {
       const pts = styledPoints(chaos, base, action);
       score += pts;
       const ev = registerStyle(chaos, action);
-      if (ev) { sfx('fanfare'); emit(`${ev.emoji} EVENTO DO CAOS: ${ev.name}! ${ev.description}`); }
+      if (ev) { ultra().powerup(); emit(`${ev.emoji} EVENTO DO CAOS: ${ev.name}! ${ev.description}`); }
       return pts;
     };
 
@@ -955,7 +970,7 @@ export default function Game3D() {
       const info = LEVELS[level - 1];
       const palette = paletteForLevel(info);
       scene.background = palette.horizon.clone();
-      scene.fog = new THREE.Fog(palette.fog, 34, 86);
+      scene.fog = new THREE.Fog(palette.fog, 48, 120);
       hemi.color.copy(palette.horizon); hemi.groundColor.copy(palette.ground);
       rim.color.copy(palette.rim);
       emit('De volta à selva! 🌿');
@@ -968,7 +983,7 @@ export default function Game3D() {
       const info = LEVELS[level - 1];
       const palette = paletteForLevel(info);
       scene.background = palette.horizon.clone();
-      scene.fog = new THREE.Fog(palette.fog, 34, 86);
+      scene.fog = new THREE.Fog(palette.fog, 48, 120);
       skyDome.update(palette);
       envTexture?.dispose();
       envTexture = makeEnvironment(renderer, palette);
@@ -1010,18 +1025,18 @@ export default function Game3D() {
         const base = mesh(new THREE.BoxGeometry(b.w, b.h + 1.4, b.d), info.platform, b.cx, b.top - (b.h + 1.4) / 2 - 0.18, b.cz);
         world.add(base);
         for (let i = 0; i < 3; i++) {
-          const strata = mesh(new THREE.BoxGeometry(b.w + 0.04, 0.14, b.d + 0.04),
-            i % 2 ? '#4a3f2a' : '#5d4f35', b.cx, b.top - 0.55 - i * 0.42, b.cz);
+          const strata = mesh(new THREE.BoxGeometry(b.w + 0.04, 0.1, b.d + 0.04),
+            i % 2 ? '#4a3f2a' : '#5d4f35', b.cx, b.top - 0.48 - i * 0.34, b.cz);
           strata.castShadow = false; world.add(strata);
         }
-        const top = mesh(new THREE.BoxGeometry(b.w + 0.16, 0.36, b.d + 0.16), level >= 6 ? info.accent : '#22c55e', b.cx, b.top - 0.18, b.cz);
+        const top = mesh(new THREE.BoxGeometry(b.w + 0.16, 0.24, b.d + 0.16), level >= 6 ? info.accent : '#22c55e', b.cx, b.top - 0.12, b.cz);
         world.add(top);
-        const lip = mesh(new THREE.BoxGeometry(b.w + 0.22, 0.12, 0.16), level >= 6 ? '#fde68a' : '#4ade80', b.cx, b.top - 0.06, b.cz + b.d / 2 + 0.05);
+        const lip = mesh(new THREE.BoxGeometry(b.w + 0.22, 0.09, 0.16), level >= 6 ? '#fde68a' : '#4ade80', b.cx, b.top - 0.045, b.cz + b.d / 2 + 0.05);
         lip.castShadow = false; world.add(lip);
         const tufts = Math.max(2, Math.floor(b.w / 1.6));
         for (let i = 0; i < tufts; i++) {
-          const tuft = mesh(new THREE.ConeGeometry(0.11, 0.34, 5), i % 2 ? '#16a34a' : '#22c55e',
-            b.cx + (rand() - 0.5) * Math.max(1, b.w - 0.8), b.top + 0.16, b.cz + (rand() - 0.5) * (b.d - 0.7));
+          const tuft = mesh(new THREE.ConeGeometry(0.09, 0.26, 5), i % 2 ? '#16a34a' : '#22c55e',
+            b.cx + (rand() - 0.5) * Math.max(1, b.w - 0.8), b.top + 0.12, b.cz + (rand() - 0.5) * (b.d - 0.7));
           tuft.rotation.z = (rand() - 0.5) * 0.5; tuft.castShadow = false; world.add(tuft);
         }
       }
@@ -1032,7 +1047,7 @@ export default function Game3D() {
       // Selva: palmeiras de bananeira e copas redondas (antes: pinheiros
       // de Natal em cone, que não combinavam com o tema).
       for (let i = 0; i < 18; i++) {
-        const x = -17 + rand() * 34, z = -10.5 - rand() * 7, sc = 0.75 + rand() * 0.65;
+        const x = -19 + rand() * 38, z = -10.5 - rand() * 7, sc = 0.58 + rand() * 0.5;
         const tree = new THREE.Group();
         const trunk = mesh(new THREE.CylinderGeometry(0.14, 0.26, 2.4, 7), '#713f12', 0, 1.2, 0);
         trunk.rotation.z = (rand() - 0.5) * 0.22; tree.add(trunk);
@@ -1091,12 +1106,12 @@ export default function Game3D() {
         enemies.push({ group, pos, info, hp: info.hp, maxHp: info.hp, dir: i % 2 ? 1 : -1, minX: info.boss ? -8.5 : b.cx - b.w / 2 + 0.7, maxX: info.boss ? 8.8 : b.cx + b.w / 2 - 0.7, baseY: pos.y, baseZ: pos.z, phase: rand() * 6.28, alive: true });
       });
       // Bandeira da chegada (fim da pista, à direita) + robô lunar em alguns cenários.
-      const pole = mesh(new THREE.CylinderGeometry(0.06, 0.06, 3.4, 10), '#e2e8f0', FLAG_X, 1.7, 0); world.add(pole);
-      const flag = mesh(new THREE.BoxGeometry(1.15, 0.72, 0.06), '#facc15', FLAG_X + 0.62, 3.0, 0); flag.name = 'goalFlag'; world.add(flag);
-      world.add(mesh(new THREE.SphereGeometry(0.16, 12, 12), '#f472b6', FLAG_X, 3.5, 0));
+      const pole = mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.7, 10), '#e2e8f0', FLAG_X, 1.35, 0); world.add(pole);
+      const flag = mesh(new THREE.BoxGeometry(0.95, 0.58, 0.06), '#facc15', FLAG_X + 0.52, 2.35, 0); flag.name = 'goalFlag'; world.add(flag);
+      world.add(mesh(new THREE.SphereGeometry(0.13, 12, 12), '#f472b6', FLAG_X, 2.8, 0));
       robotGroup = null; robotPos = null; robotNearRef.current = false;
       if (robotInLevel(level)) {
-        robotGroup = castAll(makeRobot());
+        robotGroup = castAll(makeRobot()); robotGroup.scale.setScalar(ROBOT_SCALE);
         const rz = modeRef.current === 'plataforma' ? 0 : 1.9;
         robotPos = { x: findClearGroundX(boxes, ROBOT_X, rz, 0.45), y: 0, z: rz };
         robotGroup.position.set(robotPos.x, robotPos.y, robotPos.z);
@@ -1134,12 +1149,12 @@ export default function Game3D() {
 
     function damage(fromX: number) {
       if (invuln > 0 || status !== 'playing') return;
-      hp -= 1; invuln = 1.1; sfx('hurt'); hurtStyle(chaos); // dano quebra o ritmo
+      hp -= 1; invuln = 1.1; ultra().hurt(); hurtStyle(chaos); // dano quebra o ritmo
       player.vel.y = 6;
       const kx = player.pos.x + (player.pos.x < fromX ? -0.8 : 0.8);
       const intoWall = boxes.some((b) => b.top > player.pos.y + 0.35 && Math.abs(kx - b.cx) < b.w / 2 + 0.42 && Math.abs(player.pos.z - b.cz) < b.d / 2 + 0.42);
       if (!intoWall) player.pos.x = Math.max(-10.4, Math.min(10.4, kx));
-      if (hp <= 0) { status = 'gameOver'; emit('Os monstros híbridos venceram desta vez.'); }
+      if (hp <= 0) { status = 'gameOver'; ultra().defeat(); ultra().setAmbience('off'); emit('Os monstros híbridos venceram desta vez.'); }
       else emit('Ai! Restam ' + hp + ' corações.');
     }
 
@@ -1175,6 +1190,12 @@ export default function Game3D() {
     try { buildStage(1); } catch (err) { showFatal('Falha ao montar a fase 1', String((err as Error)?.stack ?? err).slice(0, 800)); return; }
     bootStep('stage:built');
     status = 'idle'; emit();
+    // Câmera já nasce no enquadramento afastado (antes nascia na origem,
+    // dentro da plataforma, e o lerp levava segundos para sair — era
+    // parte do "jogo gigante" nos primeiros instantes).
+    const initialFrame = sideCameraFrame(player.pos, 1, 0, camera.aspect || 1);
+    camera.position.set(initialFrame.camX, initialFrame.camY, initialFrame.camZ);
+    camera.lookAt(initialFrame.lookX, initialFrame.lookY, 0);
 
     let dragging = false, lastPointerX = 0;
     const onPointerDown = (e: PointerEvent) => { dragging = true; lastPointerX = e.clientX; };
@@ -1252,16 +1273,27 @@ export default function Game3D() {
         const jumpPressed = jumpHeld && !(animate as any)._jumpWas;
         (animate as any)._jumpWas = jumpHeld;
         stepPlayer(player, { x: rx, z: rz, jumpPressed, jumpHeld }, boxes, dt, onMoon ? MOON_PHYSICS : chaosEffects(chaos).physics);
-        if (player.justJumped) sfx('jump');
-        if (player.bumpedHead) sfx('bump');
-        if (player.justLanded) { landSquashT = landingSquash(player.justLanded); if (player.justLanded > 7) sfx('land'); }
-        if (player.skidding && !skidWas) sfx('skid');
+        const surface = surfaceFor(level, onMoon, player.pos.y);
+        const hSpeedNow = Math.hypot(player.vel.x, player.vel.z);
+        if (player.justJumped) { anticipation = 1; ultra().jump({ velocity: Math.max(4, player.vel.y) }); }
+        if (player.bumpedHead) ultra().bump();
+        if (player.justLanded) { landSpring.x = landingSquash(player.justLanded); landSpring.v = 0; if (player.justLanded > 2.8) ultra().land({ fallSpeed: player.justLanded, surface }); stepAcc = strideLength(hSpeedNow) * 0.55; }
+        if (player.skidding && !skidWas) ultra().skid({ speed: hSpeedNow, surface });
         skidWas = !!player.skidding;
+        // Passos por superfície/velocidade: distância acumulada abre a
+        // passada correndo; pé alterna o pan. Sem passo no ar/parado.
+        if (player.onGround && hSpeedNow > 0.9 && !player.skidding) {
+          stepAcc += hSpeedNow * dt;
+          if (stepAcc >= strideLength(hSpeedNow)) {
+            stepAcc = 0; stepSide = stepSide === 1 ? -1 : 1;
+            ultra().step({ surface, speed: hSpeedNow, side: stepSide });
+          }
+        } else if (!player.onGround) stepAcc = Math.max(stepAcc, strideLength(hSpeedNow) * 0.5);
         if (modeRef.current === 'plataforma' && !onMoon) { player.pos.z = 0; player.vel.z = 0; }
         if (Math.hypot(rx, rz) > 0.1) facing.set(rx, rz).normalize();
         if (player.pos.y < -3) {
           if (onMoon) { player.pos = { ...MOON_SPAWN, y: 0.2 }; player.vel.y = 0; emit('A gravidade lunar te trouxe de volta! 🌙'); }
-          else { sfx('fall'); hp -= 1; invuln = 1; player.pos = { x: -8.6, y: 0.2, z: 0 }; player.vel.x = 0; player.vel.z = 0; player.vel.y = 0; if (hp <= 0) status = 'gameOver'; emit('Você caiu!'); }
+          else { ultra().fall(); hp -= 1; invuln = 1; player.pos = { x: -8.6, y: 0.2, z: 0 }; player.vel.x = 0; player.vel.z = 0; player.vel.y = 0; if (hp <= 0) { status = 'gameOver'; ultra().defeat(); } emit('Você caiu!'); }
         }
 
         invuln = Math.max(0, invuln - dt);
@@ -1270,9 +1302,9 @@ export default function Game3D() {
         if (chaosEnded) emit(`${chaosEnded.emoji} ${chaosEnded.name} acabou. Encha o Estilo de novo!`);
         if (chaosEffects(chaos).invulnerable) invuln = Math.max(invuln, 0.25);
         if (!onMoon && (k['f'] || k['shift'] || touchRef.current.fire) && fireCooldown === 0) {
-          fireCooldown = 0.3; sfx('fire');
+          fireCooldown = 0.3; ultra().shoot();
           const s = makeShot(skinById(appliedSkinId));
-          s.position.set(player.pos.x + facing.x * 0.7, player.pos.y + 1.05, player.pos.z + facing.y * 0.7);
+          s.position.set(player.pos.x + facing.x * 0.55, player.pos.y + 0.85, player.pos.z + facing.y * 0.55);
           world.add(s);
           shots.push({ mesh: s, vel: { x: facing.x * 15, y: 0.4, z: facing.y * 15 }, life: 1.6 });
         }
@@ -1298,14 +1330,14 @@ export default function Game3D() {
           for (const e of enemies) {
             if (shot.life <= 0) break;
             if (!e.alive) continue;
-            const center = { x: e.pos.x, y: e.pos.y + e.info.centerY * e.info.scale, z: e.pos.z };
-            if (distance3D(sp, center) < e.info.radius + 0.25) {
-              shot.life = 0; e.hp -= 1;
+            const center = { x: e.pos.x, y: e.pos.y + e.info.centerY * e.info.scale * (e.info.boss ? BOSS_SCALE : MONSTER_SCALE), z: e.pos.z };
+            if (distance3D(sp, center) < e.info.radius * (e.info.boss ? BOSS_SCALE : MONSTER_SCALE) + 0.25) {
+              shot.life = 0; e.hp -= 1; if (e.info.boss) ultra().bossHit(); else ultra().hit();
               e.group.position.x += facing.x * 0.25;
               if (e.hp <= 0) {
                 e.alive = false; e.group.visible = false;
                 const pts = award(e.info.score, 'shotKill');
-                if (level >= 10 && e.info.boss) { status = 'win'; const unlockedMsg = bumpProgress({ wins: progress.wins + 1 }); emit(unlockedMsg || `${e.info.name} derrotado!`); }
+                if (level >= 10 && e.info.boss) { status = 'win'; ultra().victory(); ultra().setAmbience('off'); const unlockedMsg = bumpProgress({ wins: progress.wins + 1 }); emit(unlockedMsg || `${e.info.name} derrotado!`); }
                 else emit(`${e.info.emoji} ${e.info.name} derrotado! +${pts}`);
               } else { registerStyle(chaos, 'bossHit'); emit(`${e.info.emoji} ${e.info.name} atingido! HP ${e.hp}/${e.maxHp}`); }
             }
@@ -1328,7 +1360,7 @@ export default function Game3D() {
           if (distance3D({ x: player.pos.x, y: player.pos.y + 0.8, z: player.pos.z }, p.pos) < 0.95) {
             p.taken = true; p.group.visible = false; bananas += 1; award(scoreFor('banana'), 'banana');
             coinCombo = time - coinComboAt < 1.2 ? coinCombo + 1 : 0; coinComboAt = time;
-            sfx('coin', coinPitch(coinCombo));
+            ultra().collect({ combo: coinCombo, kind: onMoon ? 'star' : 'banana' });
             const unlockedMsg = bumpProgress({ totalBananas: progress.totalBananas + 1 });
             emit(unlockedMsg);
           }
@@ -1375,16 +1407,16 @@ export default function Game3D() {
           if (head && e.info.head === 'coruja') head.rotation.y = Math.sin(time * 2.2 + e.phase) * 0.9;
           const aura = part(e.group, 'bossAura');
           if (aura) { aura.rotation.z = time * 2.8; const pu = 1 + Math.sin(time * 5 + e.phase) * 0.12; aura.scale.set(pu, pu, 1); }
-          const center = { x: e.pos.x, y: e.pos.y + e.info.centerY * e.info.scale, z: e.pos.z };
+          const center = { x: e.pos.x, y: e.pos.y + e.info.centerY * e.info.scale * (e.info.boss ? BOSS_SCALE : MONSTER_SCALE), z: e.pos.z };
           const d = distance3D({ x: player.pos.x, y: player.pos.y + 0.8, z: player.pos.z }, center);
-          if (d < e.info.radius + 0.35 && Math.abs((player.pos.y + 0.8) - center.y) < e.info.radius + 0.9) {
+          if (d < e.info.radius * (e.info.boss ? BOSS_SCALE : MONSTER_SCALE) + 0.35 && Math.abs((player.pos.y + 0.8) - center.y) < e.info.radius + 0.9) {
             // Pisada por cima machuca: monstro comum morre, chefão perde 1 HP.
-            if (player.vel.y < -2 && player.pos.y > e.pos.y + 0.55 * e.info.scale) {
-              e.hp -= 1; player.vel.y = jumpHeld ? 11.5 : 8.5; invuln = Math.max(invuln, 0.7); sfx('stomp');
+            if (player.vel.y < -2 && player.pos.y > e.pos.y + 0.55 * e.info.scale * (e.info.boss ? BOSS_SCALE : MONSTER_SCALE)) {
+              e.hp -= 1; player.vel.y = jumpHeld ? 11.5 : 8.5; invuln = Math.max(invuln, 0.7); stompChain = time - stompAt < 1.4 ? stompChain + 1 : 0; stompAt = time; ultra().stomp({ chain: stompChain }); if (e.info.boss && e.hp > 0) ultra().bossHit();
               if (e.hp <= 0) {
                 e.alive = false; e.group.visible = false;
                 const pts = award(e.info.score, 'stomp');
-                if (level >= 10 && e.info.boss) { status = 'win'; const unlockedMsg = bumpProgress({ wins: progress.wins + 1 }); emit(unlockedMsg || `${e.info.name} derrotado!`); }
+                if (level >= 10 && e.info.boss) { status = 'win'; ultra().victory(); ultra().setAmbience('off'); const unlockedMsg = bumpProgress({ wins: progress.wins + 1 }); emit(unlockedMsg || `${e.info.name} derrotado!`); }
                 else emit(`Pisada certeira! ${e.info.emoji} ${e.info.name} +${pts}`);
               } else { registerStyle(chaos, 'bossHit'); emit(`Pisada no chefão! HP ${e.hp}/${e.maxHp}`); }
             } else damage(e.pos.x);
@@ -1401,7 +1433,7 @@ export default function Game3D() {
           if (pArmR) pArmR.rotation.z = -Math.sin(time * 11) * 0.7;
           if (status === 'playing' && distance3D({ x: player.pos.x, y: player.pos.y + 0.7, z: player.pos.z }, { x: targetPos.x, y: 0.8, z: targetPos.z }) < 1.05) {
             award(scoreFor('catch') + scoreFor('stage'), 'catch');
-            status = 'stageClear'; stageTimer = 1.6; sfx('fanfare');
+            status = 'stageClear'; stageTimer = 1.6; ultra().flag();
             emit(`Abacaxi capturado! Fase ${level} completa.`);
           }
         }
@@ -1424,7 +1456,7 @@ export default function Game3D() {
         if (flame) flame.scale.y = 1 + Math.sin(time * 16 + i * 1.7) * 0.28;
       }
       const cape = part(hero, 'cape');
-      if (cape) cape.rotation.x = Math.sin(time * 4) * 0.12;
+      if (cape) cape.rotation.x = Math.sin(time * 4) * 0.12 + peelSpring.x * 0.45;
 
       // Robô lunar: flutua, acena e chama para conversar quando a banana chega perto.
       if (robotGroup && robotPos) {
@@ -1444,47 +1476,97 @@ export default function Game3D() {
       if (onMoon && moonGroup) animateMoonScene(moonGroup, time);
       if (rpsProps.length === 2) {
         const bounce = Math.abs(Math.sin(time * 10)) * 0.35;
-        rpsProps[0].position.set(player.pos.x, player.pos.y + 2.6 + bounce, player.pos.z);
+        rpsProps[0].position.set(player.pos.x, player.pos.y + 2.1 + bounce, player.pos.z);
         rpsProps[0].rotation.y = time * 2.2;
         if (robotPos) {
-          rpsProps[1].position.set(robotPos.x, robotPos.y + 3.4 + bounce, robotPos.z);
+          rpsProps[1].position.set(robotPos.x, robotPos.y + 2.9 + bounce, robotPos.z);
           rpsProps[1].rotation.y = -time * 2.2;
         }
       }
       // Culling por distância (plataforma): longe não desenha nem projeta.
       if (modeRef.current === 'plataforma') {
-        for (const e of enemies) if (e.alive) e.group.visible = Math.abs(e.pos.x - player.pos.x) < 16;
-        for (const pk of pickups) if (!pk.taken) pk.group.visible = Math.abs(pk.pos.x - player.pos.x) < 16;
+        for (const e of enemies) if (e.alive) e.group.visible = Math.abs(e.pos.x - player.pos.x) < 26;
+        for (const pk of pickups) if (!pk.taken) pk.group.visible = Math.abs(pk.pos.x - player.pos.x) < 26;
       }
       sun.position.set(player.pos.x + 8, 16, 7); sun.target.position.set(player.pos.x, 0, 0);
       const goalFlag = part(world, 'goalFlag');
       if (goalFlag) goalFlag.rotation.y = Math.sin(time * 5) * 0.28;
       if (status === 'playing') emit();
-      // Animação do herói: corrida, pulo e piscada ao tomar dano.
+      // Música adaptativa + ambiente (4x/s, sem custo por frame): tensão
+      // do chefão/perigo/combo vira intensidade; cena vira ambiente.
+      if (time - audioTickAt > 0.25 && (status === 'playing' || status === 'countdown')) {
+        audioTickAt = time;
+        const boss = enemies.find((e) => e.info.boss && e.alive);
+        let danger = 99;
+        for (const e of enemies) if (e.alive && !onMoon) danger = Math.min(danger, Math.hypot(e.pos.x - player.pos.x, e.pos.z - player.pos.z));
+        const intensity = adaptiveIntensity({
+          status, boss: !!boss && !onMoon, bossHpFrac: boss ? boss.hp / boss.maxHp : undefined,
+          dangerDist: danger === 99 ? undefined : danger, hp,
+          combo: time - coinComboAt < 1.2 ? coinCombo : 0, moon: onMoon,
+        });
+        soundtrackRef.current?.setIntensity(intensity);
+        const scene = ambientSceneFor(level, onMoon);
+        const key = `${scene}|${Math.round(intensity * 4)}`;
+        if (key !== lastAmbientKey && ultraRef.current?.isStarted) {
+          lastAmbientKey = key;
+          ultra().setAmbience(scene, intensity);
+          soundtrackRef.current?.setScene(level, status, { moon: onMoon, intensity });
+        }
+      }
+      // Animação do herói suave: pose-alvo contínua (feel.ts) perseguida
+      // com amortecimento por canal, ciclo de corrida pela distância
+      // percorrida (velocidade real, sem limiar que congela a fase),
+      // giro pelo caminho curto e follow-through de casca/talo/capa.
       hero.position.set(player.pos.x, player.pos.y, player.pos.z);
-      hero.rotation.y = Math.atan2(facing.x, facing.y) - Math.PI / 2;
       const hSpeed = Math.hypot(player.vel.x, player.vel.z);
-      const moving = hSpeed > 0.4 && status === 'playing';
-      if (moving && player.onGround) runPhase += dt * (4 + hSpeed * 1.9); // ciclo acompanha a velocidade
-      landSquashT = Math.max(0, landSquashT - dt * 4.5);
-      const pose = heroPose({
-        speed01: status === 'playing' ? hSpeed / 7.2 : 0,
-        onGround: player.onGround, velY: player.vel.y,
+      if (status === 'playing') runPhase += dt * hSpeed * 2.15 * (player.onGround ? 1 : 0.35);
+      else if (status === 'idle') runPhase += dt * 9; // perseguição da abertura corre de verdade
+      else if (status === 'countdown') runPhase += dt * 5; // aquecendo na largada
+      airBlend = damp(airBlend, player.onGround || status !== 'playing' ? 0 : 1, player.onGround ? 17 : 12, dt);
+      skidBlend = damp(skidBlend, player.skidding && status === 'playing' ? 1 : 0, 14, dt);
+      anticipation = damp(anticipation, 0, 15, dt);
+      springStep(landSpring, 0, 95, 11, dt); // achata, repica e assenta
+      const speed01 = status === 'playing' ? hSpeed / 7.2 : status === 'idle' ? 0.8 : status === 'countdown' ? 0.35 : 0;
+      const targetPose = heroPose({
+        speed01,
+        onGround: player.onGround, velY: status === 'playing' ? player.vel.y : 0,
         skidding: !!player.skidding && status === 'playing',
-        runPhase, landSquash: landSquashT, time,
+        runPhase, landSquash: landSpring.x, time,
+        airBlend, skidBlend, anticipation,
       });
+      poseState = poseState ? blendPose(poseState, targetPose, dt) : targetPose;
+      const pose = poseState;
+      facingAngle = dampAngle(facingAngle, Math.atan2(facing.x, facing.y) - Math.PI / 2, 13, dt);
+      hero.rotation.order = 'YXZ';
+      hero.rotation.y = facingAngle;
       const armL = part(hero, 'armL'), armR = part(hero, 'armR');
       const legL = part(hero, 'legL'), legR = part(hero, 'legR');
-      if (armL) armL.rotation.z = pose.armL;
-      if (armR) armR.rotation.z = pose.armR;
+      if (armL) { armL.rotation.z = pose.armL; armL.rotation.x = Math.sin(runPhase - 1.2) * 0.14 * speed01 - airBlend * 0.25; }
+      if (armR) { armR.rotation.z = pose.armR; armR.rotation.x = Math.sin(runPhase + Math.PI - 1.2) * 0.14 * speed01 + airBlend * 0.25; }
       if (legL) legL.rotation.z = pose.legL;
       if (legR) legR.rotation.z = pose.legR;
-      hero.scale.set(pose.scaleX, pose.scaleY, 1);
+      hero.scale.set(pose.scaleX * HERO_SCALE, pose.scaleY * HERO_SCALE, ((pose.scaleX + 1) / 2) * HERO_SCALE);
       hero.rotation.x = pose.lean;
+      hero.rotation.z = pose.roll;
       if (status === 'playing') hero.position.y = player.pos.y + pose.bob;
+      // Follow-through: casca, talo, capa e caudas da bandana atrasam
+      // atrás do corpo (mola), reagindo a pulo/queda/velocidade.
+      const peelTarget = Math.max(-0.75, Math.min(0.75,
+        (status === 'playing' ? -player.vel.y * 0.04 : 0) + speed01 * 0.22 - skidBlend * 0.45));
+      springStep(peelSpring, peelTarget, 58, 7.5, dt);
+      for (let fi = 0; fi < 3; fi++) {
+        const peel = part(hero, `peel${fi}`);
+        if (peel) peel.rotation.z = peelSpring.x * (0.3 + fi * 0.07);
+      }
+      const stemPart = part(hero, 'stem'), stemTopPart = part(hero, 'stemTop');
+      if (stemPart) stemPart.rotation.z = 0.38 + peelSpring.x * 0.32;
+      if (stemTopPart) stemTopPart.rotation.z = 0.38 + peelSpring.x * 0.32;
+      const tailL = part(hero, 'tailL'), tailR = part(hero, 'tailR');
+      if (tailL) tailL.rotation.z = 0.5 + peelSpring.x * 0.55;
+      if (tailR) tailR.rotation.z = 0.5 + peelSpring.x * 0.55;
       const heroBlob = part(hero, 'blobShadow');
       if (heroBlob) {
-        heroBlob.position.y = -player.pos.y + 0.03;
+        heroBlob.position.y = (-player.pos.y + 0.03) / HERO_SCALE; // compensa a escala visual do herói
         const shrink = Math.max(0.45, 1 - player.pos.y * 0.09);
         heroBlob.scale.set(shrink, shrink, 1);
       }
@@ -1493,7 +1575,7 @@ export default function Game3D() {
         // Encenação da introdução: herói persegue o abacaxi em círculo no palco.
         const a = time * 0.9;
         hero.position.set(Math.cos(a) * 3.4, Math.abs(Math.sin(time * 9)) * 0.28, Math.sin(a) * 2.1);
-        hero.rotation.y = -a;
+        hero.rotation.y = -a; facingAngle = -a;
         pineapple.position.set(Math.cos(a + 0.85) * 3.4, Math.abs(Math.sin(time * 11)) * 0.34, Math.sin(a + 0.85) * 2.1);
         pineapple.rotation.y = -(a + 0.85);
         for (const p of pickups) { if (!p.taken) p.group.rotation.y += dt * 3; }
@@ -1501,7 +1583,7 @@ export default function Game3D() {
       }
       if (status === 'countdown') {
         hero.position.y = player.pos.y + Math.abs(Math.sin(time * 10)) * 0.22; // aquecendo na largada
-        hero.rotation.y = Math.PI / 2;
+        hero.rotation.y = Math.PI / 2; facingAngle = Math.PI / 2;
         pineapple.position.set(targetPos.x, Math.abs(Math.sin(time * 12)) * 0.3, targetPos.z);
         pineapple.rotation.y += dt * 6;
       }
@@ -1528,32 +1610,29 @@ export default function Game3D() {
       // Câmera: orbital cinematográfica na introdução; terceira pessoa no jogo.
       if (launchAt && launchT < 1 && robotPos) {
         const lift = Math.pow(Math.max(0, launchT - 0.18) / 0.82, 1.7) * 26;
-        camera.position.lerp(new THREE.Vector3(robotPos.x + 1.4, 3.4 + lift * 0.82, 12.5), 1 - Math.exp(-dt * 5));
-        camera.lookAt(robotPos.x + 1.4, 2 + lift, 0);
+        camera.position.lerp(new THREE.Vector3(robotPos.x + 1.4, 4.6 + lift * 0.82, 17.5), 1 - Math.exp(-dt * 5));
+        camera.lookAt(robotPos.x + 1.4, 2.2 + lift, 0);
       } else if (onMoon) {
-        const aspect = camera.aspect || 1;
-        const camX = Math.max(-6.8, Math.min(6.8, player.pos.x + 1.4));
-        const camZ = aspect < 1 ? 13.5 + (1 - aspect) * 8 : 12.5;
-        camera.position.lerp(new THREE.Vector3(camX, 4.6 + player.pos.y * 0.35, camZ), 1 - Math.exp(-dt * 5));
-        camera.lookAt(camX, 1.9 + player.pos.y * 0.3, 0);
+        const frame = sideCameraFrame(player.pos, facing.x, player.vel.x, camera.aspect || 1);
+        camera.position.lerp(new THREE.Vector3(frame.camX, frame.camY + 0.5, frame.camZ * 0.94), 1 - Math.exp(-dt * 5));
+        camera.lookAt(frame.lookX, frame.lookY, 0);
       } else if (status === 'idle') {
         const a = time * 0.22;
-        camera.position.lerp(new THREE.Vector3(Math.sin(a) * 12.5, 5.4 + Math.sin(time * 0.5) * 1.1, Math.cos(a) * 12.5), 0.045);
-        camera.lookAt(0, 1.1, 0);
+        const orbit = cameraDistanceForAspect(camera.aspect || 1) + 3;
+        camera.position.lerp(new THREE.Vector3(Math.sin(a) * orbit, 7.2 + Math.sin(time * 0.5) * 1.1, Math.cos(a) * orbit), 0.045);
+        camera.lookAt(0, 1.6, 0);
       } else if (modeRef.current === 'plataforma') {
-        // Câmera lateral clássica: acompanha a banana da esquerda para a direita.
-        const camX = Math.max(-7.6, Math.min(7.4, player.pos.x + 1.2));
-        const aspect = camera.aspect || 1;
-        const camZ = (aspect < 1 ? 10.6 + (1 - aspect) * 9 : 10.6) + (status === 'countdown' ? 2.6 : 0);
-        const lookY = 1.55 + player.pos.y * 0.45;
-        camera.position.lerp(new THREE.Vector3(camX, 3.7 + player.pos.y * 0.45, camZ), 1 - Math.exp(-dt * 6));
-        camera.lookAt(camX, lookY, 0);
+        // Câmera lateral afastada (framing.ts): herói pequeno no
+        // quadro, muito cenário, lookahead pela direção do movimento.
+        const frame = sideCameraFrame(player.pos, facing.x, player.vel.x, camera.aspect || 1, status === 'countdown');
+        camera.position.lerp(new THREE.Vector3(frame.camX, frame.camY, frame.camZ), 1 - Math.exp(-dt * 4.5));
+        camera.lookAt(frame.lookX, frame.lookY, 0);
       } else {
-        const camTarget = new THREE.Vector3(player.pos.x, player.pos.y + 1.3, player.pos.z);
+        const camTarget = new THREE.Vector3(player.pos.x, player.pos.y + 1.0, player.pos.z);
         const desired = new THREE.Vector3(
-          player.pos.x - Math.sin(yaw) * 11.5,
-          player.pos.y + 7.6,
-          player.pos.z + Math.cos(yaw) * 11.5,
+          player.pos.x - Math.sin(yaw) * 14.5,
+          player.pos.y + 8.2,
+          player.pos.z + Math.cos(yaw) * 14.5,
         );
         camera.position.lerp(desired, status === 'countdown' ? 0.12 : 0.07);
         camera.lookAt(camTarget);
@@ -1598,22 +1677,76 @@ export default function Game3D() {
     };
   }, []);
 
-  // Soltar um botão só limpa a tecla dele (multitoque: andar + pular juntos).
-  const pressPointersRef = useRef(new Map<string, Set<number>>());
-  const press = (patch: Partial<typeof touchRef.current>) => {
-    const key = JSON.stringify(patch);
+  // Controles de toque por ponteiro (multitoque de verdade). Causas do
+  // "esquerda não funciona" no celular: botão de 44px colado na borda
+  // (12px — dentro da zona do gesto de voltar do Android, que cancela
+  // o toque), captura no `target` sem tratar deslizar entre botões e
+  // eixo compartilhado (direita sobrescrevia esquerda; soltar um
+  // zerava os dois). Agora: mapa ponteiro→ação na ordem do toque,
+  // entrada derivada (logic.ts, última direção vence), deslizar o
+  // dedo de um botão para o outro troca a ação, soltar fora/cancelar/
+  // perder o foco limpa só aquele ponteiro, e o botão acende ao tocar.
+  const touchPointersRef = useRef(new Map<number, TouchAction>());
+  const [pressedActions, setPressedActions] = useState<ReadonlySet<TouchAction>>(new Set());
+  const syncTouch = () => {
+    touchRef.current = touchInputFromPointers(touchPointersRef.current.values());
+    setPressedActions(new Set(touchPointersRef.current.values()));
+  };
+  useEffect(() => {
+    const releaseId = (id: number) => { if (touchPointersRef.current.delete(id)) syncTouch(); };
+    const onUp = (e: PointerEvent) => releaseId(e.pointerId);
+    const clearAll = () => { if (touchPointersRef.current.size) { touchPointersRef.current.clear(); syncTouch(); } };
+    const onVis = () => { if (document.hidden) clearAll(); };
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('blur', clearAll);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('blur', clearAll);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const press = (action: TouchAction) => {
     const release = (e: ReactPointerEvent) => {
-      const set = pressPointersRef.current.get(key); set?.delete(e.pointerId);
-      if (set && set.size > 0) return;
-      const t = touchRef.current as Record<string, unknown>;
-      for (const [k, v] of Object.entries(patch)) if (t[k] === v) t[k] = typeof v === 'boolean' ? false : 0;
+      e.preventDefault();
+      if (touchPointersRef.current.delete(e.pointerId)) syncTouch();
     };
     return {
-      onPointerDown: (e: ReactPointerEvent) => { e.preventDefault(); (e.target as HTMLElement).setPointerCapture?.(e.pointerId); const set = pressPointersRef.current.get(key) ?? new Set(); set.add(e.pointerId); pressPointersRef.current.set(key, set); Object.assign(touchRef.current, patch); },
-      onPointerUp: release, onPointerCancel: release,
+      'data-touch-action': action,
+      'aria-pressed': pressedActions.has(action),
+      onPointerDown: (e: ReactPointerEvent) => {
+        e.preventDefault(); e.stopPropagation();
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* sem captura, o mapa ainda segura */ }
+        touchPointersRef.current.delete(e.pointerId); // reentra no fim: última direção vence
+        touchPointersRef.current.set(e.pointerId, action);
+        syncTouch();
+      },
+      onPointerMove: (e: ReactPointerEvent) => {
+        if (!touchPointersRef.current.has(e.pointerId)) return;
+        // Deslizar entre botões (ex.: direita → esquerda sem levantar
+        // o dedo) troca a ação deste ponteiro; deslizar para fora dos
+        // botões mantém a última (dedo na borda não cancela o andar).
+        const el = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('[data-touch-action]') as HTMLElement | null;
+        const next = el?.dataset.touchAction as TouchAction | undefined;
+        if (next && next !== touchPointersRef.current.get(e.pointerId)) {
+          touchPointersRef.current.delete(e.pointerId);
+          touchPointersRef.current.set(e.pointerId, next);
+          syncTouch();
+        }
+      },
+      onPointerUp: release, onPointerCancel: release, onLostPointerCapture: release,
+      onContextMenu: (e: ReactPointerEvent) => e.preventDefault(),
     };
   };
-  const btn = 'pointer-events-auto flex h-12 w-12 sm:h-14 sm:w-14 shrink-0 items-center justify-center rounded-2xl border border-white/25 bg-black/45 text-xl font-black text-white backdrop-blur active:scale-90 touch-none select-none';
+  const btn = (action: TouchAction, extra = '', tone = 'border-white/25 bg-black/45 text-white') =>
+    `pointer-events-auto flex h-[3.4rem] w-[3.4rem] sm:h-16 sm:w-16 shrink-0 items-center justify-center rounded-2xl border text-xl font-black backdrop-blur touch-none select-none [-webkit-touch-callout:none] [-webkit-tap-highlight-color:transparent] transition-transform duration-75 ${
+      pressedActions.has(action)
+        ? 'scale-95 border-yellow-200 bg-yellow-300/85 text-emerald-950'
+        : tone
+    } ${extra}`;
 
   return (
     <div className="relative h-dvh min-h-dvh w-full overflow-hidden bg-emerald-950 select-none">
@@ -1694,61 +1827,69 @@ export default function Game3D() {
       )}
 
       {/* HUD */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-3 p-4 pt-[calc(env(safe-area-inset-top,0px)+1rem)] text-white">
-        <div className="rounded-2xl bg-black/60 px-4 py-2">
-          <div className="text-[10px] font-black uppercase tracking-[0.18em] text-emerald-300">🍌 Fase {hud.level}/10</div>
-          <div className="text-2xl font-black tabular-nums">{String(hud.score).padStart(6, '0')}</div>
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 p-2.5 pt-[calc(env(safe-area-inset-top,0px)+0.625rem)] text-white">
+        <div className="rounded-xl bg-black/45 px-3 py-1.5">
+          <div className="text-[9px] font-black uppercase tracking-[0.18em] text-emerald-300">🍌 Fase {hud.level}/10</div>
+          <div className="text-lg font-black leading-tight tabular-nums">{String(hud.score).padStart(6, '0')}</div>
           <div className="mt-1 flex items-center gap-1.5" title="Estilo: jogue sem parar para multiplicar pontos e disparar Eventos do Caos">
             <span className={`text-sm font-black italic ${hud.mult >= 4 ? 'text-fuchsia-300' : hud.mult >= 2 ? 'text-yellow-300' : 'text-white/60'}`}>{hud.rank}</span>
-            <div className="h-2 w-20 overflow-hidden rounded-full bg-white/20 sm:w-28">
+            <div className="h-1.5 w-14 overflow-hidden rounded-full bg-white/20 sm:w-20">
               <div className="h-full rounded-full bg-gradient-to-r from-yellow-300 via-orange-400 to-fuchsia-500 transition-all" style={{ width: `${hud.style}%` }} />
             </div>
             <span className="text-[11px] font-black text-yellow-200">x{hud.mult}</span>
           </div>
           {hud.chaos && <div className="mt-1 animate-pulse text-[11px] font-black text-fuchsia-300">{hud.chaos}</div>}
         </div>
-        <div className="rounded-2xl bg-black/60 px-4 py-2 text-right">
-          <div className="text-xl">{'❤️'.repeat(Math.max(0, hud.hp))}{'🖤'.repeat(Math.max(0, 3 - hud.hp))}</div>
-          <div className="text-sm font-bold text-yellow-300">🍌 {hud.bananas}<span className="hidden sm:inline"> · {skinById(skinId).emoji} {skinById(skinId).name}</span></div>
+        <div className="rounded-xl bg-black/45 px-3 py-1.5 text-right">
+          <div className="text-base leading-tight">{'❤️'.repeat(Math.max(0, hud.hp))}{'🖤'.repeat(Math.max(0, 3 - hud.hp))}</div>
+          <div className="text-xs font-bold text-yellow-300">🍌 {hud.bananas}<span className="hidden sm:inline"> · {skinById(skinId).emoji} {skinById(skinId).name}</span></div>
           {hud.bossHp !== undefined && <div className="text-xs font-black text-red-300 sm:text-sm">{hud.bossName} {hud.bossHp}/{hud.bossMax}</div>}
         </div>
       </div>
       {hud.message && hud.status === 'playing' && (
-        <div className="pointer-events-none absolute left-1/2 top-44 z-20 w-max max-w-[92vw] -translate-x-1/2 rounded-full bg-black/65 px-4 py-1.5 text-center text-sm font-bold text-white">{hud.message}</div>
+        <div className="pointer-events-none absolute left-1/2 top-28 z-20 w-max max-w-[92vw] -translate-x-1/2 rounded-full bg-black/65 px-4 py-1.5 text-center text-sm font-bold text-white">{hud.message}</div>
       )}
       {hud.mode === 'plataforma' && hud.status === 'playing' && robotStage !== 'moon' && (
-        <div className="pointer-events-none absolute inset-x-0 top-[5.5rem] z-20 mx-auto w-[min(34rem,80vw)]">
+        <div className="pointer-events-none absolute inset-x-0 top-[4.4rem] z-20 mx-auto w-[min(26rem,72vw)]">
           <div className="flex items-center gap-2 text-sm"><span>🍌</span>
-            <div className="h-3 flex-1 overflow-hidden rounded-full border border-white/30 bg-black/50">
+            <div className="h-2 flex-1 overflow-hidden rounded-full border border-white/25 bg-black/40">
               <div className="h-full rounded-full bg-gradient-to-r from-yellow-300 to-emerald-400 transition-all" style={{ width: `${hud.sidePct}%` }} />
             </div><span>🏁🍍</span>
           </div>
         </div>
       )}
       {hud.robotNear && hud.status === 'playing' && !robotOpen && (
-        <button onClick={openRobot} className="absolute left-1/2 top-56 z-30 -translate-x-1/2 animate-bounce rounded-full border border-cyan-300/60 bg-slate-900/85 px-5 py-2.5 font-black text-cyan-200 shadow-[0_0_36px_rgba(34,211,238,0.5)] backdrop-blur">
+        <button onClick={openRobot} className="absolute left-1/2 top-40 z-30 -translate-x-1/2 animate-bounce rounded-full border border-cyan-300/60 bg-slate-900/85 px-5 py-2.5 font-black text-cyan-200 shadow-[0_0_36px_rgba(34,211,238,0.5)] backdrop-blur">
           🤖 Conversar com o robô (T)
         </button>
       )}
-      <button onClick={() => { commandRef.current.pause = true; }} className="absolute right-4 top-28 z-30 rounded-xl bg-black/60 px-3 py-2 text-sm font-black text-white" aria-label="Pausar">
+      <button onClick={() => { commandRef.current.pause = true; }} className="absolute right-2.5 top-[4.4rem] z-30 flex h-11 w-11 items-center justify-center rounded-xl bg-black/40 text-sm font-black text-white/90" aria-label="Pausar">
         {hud.status === 'paused' ? '▶' : '⏸'}
       </button>
-      <button onClick={toggleMuted} className="absolute right-16 top-28 z-30 rounded-xl bg-black/60 px-3 py-2 text-sm font-black text-white" aria-label={muted ? 'Ligar a música' : 'Silenciar a música'}>
+      <button onClick={toggleMuted} className="absolute right-[3.75rem] top-[4.4rem] z-30 flex h-11 w-11 items-center justify-center rounded-xl bg-black/40 text-sm font-black text-white/90" aria-label={muted ? 'Ligar o som' : 'Silenciar o som'}>
         {muted ? '🔇' : '🔊'}
       </button>
 
-      {/* Controles de toque */}
+      {/* Controles de toque: acima do HUD (z-30), recipiente sem capturar
+          toque (só os botões), afastados das bordas laterais para fora
+          da zona do gesto de voltar do Android e com área de toque
+          grande (54px; PULAR 74px) — esquerda inclusive. */}
       {hud.status === 'playing' && (
-        <div className="absolute inset-x-0 bottom-0 z-20 flex items-end justify-between gap-2 px-3 pb-[calc(env(safe-area-inset-bottom,0px)+0.75rem)] pt-2">
-          <div className={`grid gap-2 ${hud.mode === 'plataforma' && robotStage !== 'moon' ? 'grid-cols-2' : 'grid-cols-3'}`}>
-            {hud.mode === 'plataforma' && robotStage !== 'moon' ? null : <><span /><button className={btn} aria-label="Para longe" {...press({ z: -1 })}>▲</button><span /></>}
-            <button className={btn} aria-label="Esquerda" {...press({ x: -1 })}>◀</button>
-            {hud.mode === 'plataforma' && robotStage !== 'moon' ? null : <button className={btn} aria-label="Para perto" {...press({ z: 1 })}>▼</button>}
-            <button className={btn} aria-label="Direita" {...press({ x: 1 })}>▶</button>
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-end justify-between gap-1 pt-2"
+          style={{
+            paddingLeft: 'max(1.25rem, env(safe-area-inset-left, 0px))',
+            paddingRight: 'max(1.25rem, env(safe-area-inset-right, 0px))',
+            paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 0.85rem)',
+          }}>
+          <div className={`grid gap-1.5 ${hud.mode === 'plataforma' && robotStage !== 'moon' ? 'grid-cols-2' : 'grid-cols-3'}`}>
+            {hud.mode === 'plataforma' && robotStage !== 'moon' ? null : <><span /><button type="button" className={btn('up')} aria-label="Para longe" {...press('up')}>▲</button><span /></>}
+            <button type="button" className={btn('left')} aria-label="Esquerda" {...press('left')}>◀</button>
+            {hud.mode === 'plataforma' && robotStage !== 'moon' ? null : <button type="button" className={btn('down')} aria-label="Para perto" {...press('down')}>▼</button>}
+            <button type="button" className={btn('right')} aria-label="Direita" {...press('right')}>▶</button>
           </div>
           <div className="flex items-end gap-2">
-            <button className={`${btn} bg-orange-500/70 text-sm`} aria-label="Atirar" {...press({ fire: true })}>🔥</button>
-            <button className={`${btn} h-16 w-16 sm:h-20 sm:w-20 bg-emerald-400/80 text-sm text-emerald-950`} aria-label="Pular" {...press({ jump: true })}>PULAR</button>
+            <button type="button" className={btn('fire', 'text-sm', 'border-orange-200/40 bg-orange-500/70 text-white')} aria-label="Atirar" {...press('fire')}>🔥</button>
+            <button type="button" className={btn('jump', 'h-[4.6rem] w-[4.6rem] sm:h-20 sm:w-20 text-sm', 'border-emerald-200/50 bg-emerald-400/80 text-emerald-950')} aria-label="Pular" {...press('jump')}>PULAR</button>
           </div>
         </div>
       )}
@@ -1888,7 +2029,7 @@ export default function Game3D() {
             <p className="mx-auto mt-3 max-w-md rounded-2xl bg-white/10 px-4 py-3 font-bold leading-snug text-cyan-100">{robotSays}</p>
             <div className="mt-5 grid gap-2">
               {ROBOT_DIALOGUE.map((d) => (
-                <button key={d.ask} onClick={() => setRobotSays(d.answer)} className="rounded-xl border border-cyan-300/40 bg-cyan-400/10 px-4 py-2.5 font-black text-cyan-200 transition hover:scale-[1.03]">💬 {d.ask}</button>
+                <button key={d.ask} onClick={() => { ultra().robot('curious'); setRobotSays(d.answer); }} className="rounded-xl border border-cyan-300/40 bg-cyan-400/10 px-4 py-2.5 font-black text-cyan-200 transition hover:scale-[1.03]">💬 {d.ask}</button>
               ))}
               <button onClick={goToMoon} className="rounded-xl bg-gradient-to-r from-indigo-400 to-cyan-300 px-4 py-3.5 text-lg font-black uppercase tracking-wide text-slate-950 transition hover:scale-[1.03]">🚀 Vamos para a Lua!</button>
             </div>

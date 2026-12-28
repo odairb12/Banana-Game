@@ -70,11 +70,16 @@ export function patternAt(track: Track, bar: number, step: number, intensity: nu
     if (track.mood === 'macabra' && (step === 0 || step === 7)) ev.push({ kind: 'heart', gain: 0.9 });
     if (track.mood === 'chefe' && (step % 4 === 0 || step === 14)) ev.push({ kind: 'kick', gain: 1 });
     if (step % 2 === 1) ev.push({ kind: 'hat', gain: track.mood === 'encantada' ? 0.32 : 0.18 });
+    // Camadas adaptativas: intensidade alta ganha contratempo e brilho.
+    if (intensity > 0.82 && step % 2 === 0 && step !== 0)
+      ev.push({ kind: 'hat', gain: 0.14 });
+    if (intensity > 0.9 && track.mood !== 'encantada' && step === 12)
+      ev.push({ kind: 'heart', gain: 0.55 });
     // Baixo pulsante (oitavas) — assinatura synth moderna.
     if (step % 2 === 0) ev.push({ kind: 'bass', midi: chordRoot - 12 + (step % 8 === 6 ? 12 : 0), gain: 0.75 });
   }
   // Arpejo: denso e brilhante no encantado, esparso e torto no macabro.
-  const arpEvery = track.mood === 'encantada' ? 2 : 4;
+  const arpEvery = intensity > 0.85 ? 2 : track.mood === 'encantada' ? 2 : 4;
   if (step % arpEvery === 0 && seed !== 5) {
     const idx = (bar * 3 + step / arpEvery + seed) % scale.length;
     ev.push({ kind: 'pluck', midi: chordRoot + 12 + scale[idx], gain: track.mood === 'encantada' ? 0.5 : 0.42 });
@@ -98,6 +103,43 @@ export const intensityFor = (status: SceneStatus): number =>
     : status === 'idle' ? 0.15
     : 0.2; // win / gameOver: a floresta respira, sem bateria
 
+export interface AdaptiveInput {
+  status: SceneStatus;
+  /** Chefão vivo na fase (qualquer HP). */
+  boss?: boolean;
+  /** Fração de HP do chefão 0..1 (perto de cair = clímax). */
+  bossHpFrac?: number;
+  /** Distância ao chefão/inimigo mais próximo (perto = tensão). */
+  dangerDist?: number;
+  hp?: number; // corações do herói: 1 = coração na boca
+  combo?: number; // combo de coleta/estilo recente
+  moon?: boolean; // Lua: flutua, quase sem bateria
+}
+/**
+ * Intensidade adaptativa 0..1 (pura): a trilha respira com o jogo em
+ * vez de ligar/desligar. Base por status + tensão (chefão perto, HP
+ * baixo, combo quente), suavizada na engine para não dar tranco.
+ */
+export function adaptiveIntensity(i: AdaptiveInput): number {
+  if (i.moon) return i.status === 'playing' ? 0.22 : 0.12;
+  if (i.status !== 'playing' && i.status !== 'countdown' && i.status !== 'stageClear')
+    return intensityFor(i.status);
+  let v = i.status === 'countdown' ? 0.55 : 0.68;
+  if (i.boss) {
+    v += 0.18;
+    const frac = i.bossHpFrac === undefined ? 1 : Math.min(1, Math.max(0, i.bossHpFrac));
+    v += (1 - frac) * 0.14; // chefão caindo: clímax
+  }
+  if (i.dangerDist !== undefined && Number.isFinite(i.dangerDist))
+    v += Math.max(0, 1 - i.dangerDist / 6) * 0.12;
+  if (i.hp !== undefined && i.hp <= 1) v += 0.08;
+  if (i.combo) v += Math.min(0.08, i.combo * 0.012);
+  return Math.min(1, Math.max(0, v));
+}
+
+/** Trilha da Lua: lenta, luminosa e espaçada (reusa o clima encantado). */
+export const MOON_TRACK: Track = { mood: 'encantada', bpm: 72, root: 69, name: 'Silêncio Brilhante da Lua' };
+
 const freq = (midi: number) => 440 * Math.pow(2, (midi - 69) / 12);
 
 /**
@@ -117,6 +159,7 @@ export const shouldPlayBeep = (muted: boolean, hidden: boolean): boolean => !mut
 export class Soundtrack {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
+  private duckGain: GainNode | null = null;
   private windGain: GainNode | null = null;
   private timer: number | null = null;
   private nextTime = 0;
@@ -125,6 +168,7 @@ export class Soundtrack {
   private track: Track = TRACK_BY_LEVEL[1];
   private pendingTrack: Track | null = null; // troca só na virada do compasso
   private intensity = 0.15;
+  private targetIntensity = 0.15; // adaptativa: intensity persegue sem tranco
   private muted = false;
   private wantStarted = false; // ensureStarted já foi pedido (gesto do usuário)
   private noiseBuffer: AudioBuffer | null = null;
@@ -145,9 +189,13 @@ export class Soundtrack {
         this.ctx = new AC();
         this.master = this.ctx.createGain();
         this.master.gain.value = this.muted ? 0 : 0.42;
+        // Ducking separado do mudo: SFX importante abaixa a trilha sem
+        // mexer no volume/mudo do usuário, e volta macio.
+        this.duckGain = this.ctx.createGain();
+        this.duckGain.gain.value = 1;
         // Compressor leve: cola a mix como produção moderna e evita clip.
         const comp = this.ctx.createDynamicsCompressor();
-        this.master.connect(comp).connect(this.ctx.destination);
+        this.master.connect(this.duckGain).connect(comp).connect(this.ctx.destination);
         this.startWind();
         this.nextTime = this.ctx.currentTime + 0.06;
         this.timer = window.setInterval(() => this.schedule(), 90);
@@ -185,8 +233,8 @@ export class Soundtrack {
     window.addEventListener('pageshow', this.visibilityHandler); // volta do bfcache
   }
 
-  setScene(level: number, status: SceneStatus) {
-    const next = trackForLevel(level);
+  setScene(level: number, status: SceneStatus, opts: { moon?: boolean; intensity?: number } = {}) {
+    const next = opts.moon ? MOON_TRACK : trackForLevel(level);
     if (!this.ctx) {
       // Antes de começar não há compasso para esperar: a trilha já
       // nasce na cena certa (sem pendingTrack fantasma da fase 1).
@@ -196,11 +244,30 @@ export class Soundtrack {
     } else {
       this.pendingTrack = next;
     }
-    this.intensity = intensityFor(status);
+    this.targetIntensity = opts.intensity === undefined
+      ? intensityFor(status) : Math.min(1, Math.max(0, opts.intensity));
+    if (!this.ctx) this.intensity = this.targetIntensity; // nasce já na intensidade certa
     if (this.windGain && this.ctx) {
       const dark = next.mood !== 'encantada';
-      this.windGain.gain.setTargetAtTime(dark ? 0.05 : 0.012, this.ctx.currentTime, 1.2);
+      this.windGain.gain.setTargetAtTime(opts.moon ? 0.004 : dark ? 0.05 : 0.012, this.ctx.currentTime, 1.2);
     }
+  }
+
+  /** Intensidade adaptativa ao vivo (chefão perto, combo, HP baixo). */
+  setIntensity(v: number) {
+    if (Number.isFinite(v)) this.targetIntensity = Math.min(1, Math.max(0, v));
+  }
+  get currentIntensity(): number { return this.intensity; }
+
+  /** Ducking: abaixa a trilha por `dur` s e volta macio. Sem fila. */
+  setDuck(amount: number, dur: number) {
+    if (!this.duckGain || !this.ctx || !(amount > 0)) return;
+    const t = this.ctx.currentTime;
+    const target = Math.min(1, Math.max(0.15, 1 - Math.min(1, amount)));
+    const param = this.duckGain.gain;
+    param.cancelScheduledValues(t);
+    param.setTargetAtTime(target, t, 0.015);
+    param.setTargetAtTime(1, t + Math.max(0.05, dur), 0.14);
   }
 
   setMuted(muted: boolean) {
@@ -250,11 +317,14 @@ export class Soundtrack {
     this.pendingTrack = null;
     this.noiseBuffer = null;
     void this.ctx?.close().catch(() => undefined);
-    this.ctx = null; this.master = null; this.windGain = null;
+    this.ctx = null; this.master = null; this.duckGain = null; this.windGain = null;
   }
 
   private schedule() {
     if (!this.ctx) return;
+    // Persegue a intensidade-alvo devagar (~1s): camada entra/sai sem tranco.
+    this.intensity += (this.targetIntensity - this.intensity) * 0.08;
+    if (Math.abs(this.targetIntensity - this.intensity) < 0.005) this.intensity = this.targetIntensity;
     if (typeof document !== 'undefined' && document.hidden) return;
     this.nextTime = resyncNextTime(this.nextTime, this.ctx.currentTime);
     const stepDur = 60 / this.track.bpm / 4;
