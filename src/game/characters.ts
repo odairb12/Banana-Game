@@ -1,19 +1,102 @@
-// Personagens procedurais do Banana Game (rebuild) — silhueta primeiro.
-// Herói: banana extrudada (crescente legível de lado) com rosto, braços,
-// pernas e tênis articulados. Monstros híbridos fofos corpo+cabeça.
-// Zero assets; materiais compartilhados em cache.
+// Personagens procedurais do Banana Game (rebuild) — silhueta primeiro,
+// acabamento premium: curvas suaves (segmentos altos), formas arredondadas
+// (capsule/sphere/lathe/tube/extrude com bevel — nada de box cru visível),
+// detalhes legíveis (bochechas, brilho no olho, sulcos, costuras, cadarços)
+// e materiais foscos. Zero assets; geometrias e materiais em cache para
+// segurar a performance no celular mesmo com muitos coletáveis/monstros.
+//
+// CONTRATO com Game.tsx (não quebrar): exports, HeroRig/MonsterRig e os
+// nomes de partes animadas — 'armL'/'armR' (abacaxi e robô, rotation.z),
+// 'antennaBall' (scale), 'pad' (position.y em torno de 0.34), 'flag'
+// (material.color muda no checkpoint — material exclusivo, fora do cache)
+// e 'panel' (rotation.y).
 
 import * as THREE from 'three';
 
+// ---------------------------------------------------------------- materiais
 const matCache = new Map<string, THREE.MeshStandardMaterial>();
 export function mat(color: string, rough = 0.62, flat = false): THREE.MeshStandardMaterial {
   const key = `${color}|${rough}|${flat}`;
   let m = matCache.get(key);
   if (!m) {
-    m = new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: 0.02, flatShading: flat });
+    // Fosco premium: sem metal, rugosidade alta, resposta suave à luz do céu.
+    m = new THREE.MeshStandardMaterial({
+      color, roughness: rough, metalness: 0, flatShading: flat, envMapIntensity: 0.55,
+    });
     matCache.set(key, m);
   }
   return m;
+}
+
+const glowCache = new Map<string, THREE.MeshStandardMaterial>();
+function glowMat(color: string, intensity = 1): THREE.MeshStandardMaterial {
+  const key = `${color}|${intensity}`;
+  let m = glowCache.get(key);
+  if (!m) {
+    m = new THREE.MeshStandardMaterial({
+      color, emissive: color, emissiveIntensity: intensity, roughness: 0.35, metalness: 0,
+    });
+    glowCache.set(key, m);
+  }
+  return m;
+}
+
+// ---------------------------------------------------------------- geometrias
+// Cache por parâmetros: dezenas de moedas/monstros reusam a mesma geometria.
+const geoCache = new Map<string, THREE.BufferGeometry>();
+function cached<T extends THREE.BufferGeometry>(key: string, make: () => T): T {
+  let g = geoCache.get(key) as T | undefined;
+  if (!g) { g = make(); geoCache.set(key, g); }
+  return g;
+}
+const r3 = (n: number) => Math.round(n * 1000) / 1000;
+
+// Segmentos altos = curvas redondas/perfeitas; o cache paga o custo uma vez.
+const sphere = (r: number, w = 28, h = 22) =>
+  cached(`s|${r3(r)}|${w}|${h}`, () => new THREE.SphereGeometry(r, w, h));
+const capsule = (r: number, len: number) =>
+  cached(`c|${r3(r)}|${r3(len)}`, () => new THREE.CapsuleGeometry(r, len, 8, 18));
+const cone = (r: number, h: number, seg = 20) =>
+  cached(`k|${r3(r)}|${r3(h)}|${seg}`, () => new THREE.ConeGeometry(r, h, seg));
+const cylinder = (rt: number, rb: number, h: number, seg = 24) =>
+  cached(`y|${r3(rt)}|${r3(rb)}|${r3(h)}|${seg}`, () => new THREE.CylinderGeometry(rt, rb, h, seg));
+const torus = (r: number, tube: number, arc = Math.PI * 2) =>
+  cached(`t|${r3(r)}|${r3(tube)}|${r3(arc)}`, () => new THREE.TorusGeometry(r, tube, 14, 36, arc));
+
+/** Caixa de cantos redondos (extrude com bevel) — substitui o box cru. */
+function roundedBox(w: number, h: number, d: number, radius = 0.08): THREE.BufferGeometry {
+  return cached(`rb|${r3(w)}|${r3(h)}|${r3(d)}|${r3(radius)}`, () => {
+    const bev = Math.min(radius, w * 0.45, h * 0.45, d * 0.45);
+    const sw = w - bev * 2, sh = h - bev * 2;
+    const cr = Math.max(0.01, radius - bev);
+    const x = -sw / 2, y = -sh / 2;
+    const s = new THREE.Shape();
+    s.moveTo(x + cr, y);
+    s.lineTo(x + sw - cr, y); s.quadraticCurveTo(x + sw, y, x + sw, y + cr);
+    s.lineTo(x + sw, y + sh - cr); s.quadraticCurveTo(x + sw, y + sh, x + sw - cr, y + sh);
+    s.lineTo(x + cr, y + sh); s.quadraticCurveTo(x, y + sh, x, y + sh - cr);
+    s.lineTo(x, y + cr); s.quadraticCurveTo(x, y, x + cr, y);
+    const depth = Math.max(0.01, d - bev * 2);
+    const geo = new THREE.ExtrudeGeometry(s, {
+      depth, bevelEnabled: true, bevelThickness: bev, bevelSize: bev * 0.92,
+      bevelSegments: 4, curveSegments: 10,
+    });
+    geo.translate(0, 0, -depth / 2);
+    return geo;
+  });
+}
+
+/** Perfil girado (lathe) — bases, discos e tampas com borda suave. */
+function lathe(points: ReadonlyArray<readonly [number, number]>, seg = 32): THREE.BufferGeometry {
+  const key = `l|${seg}|${points.map((p) => `${r3(p[0])},${r3(p[1])}`).join(';')}`;
+  return cached(key, () => new THREE.LatheGeometry(
+    points.map((p) => new THREE.Vector2(Math.max(0.001, p[0]), p[1])), seg,
+  ));
+}
+
+/** Tubo ao longo de uma curva — sulcos da casca, rabo, mola em hélice. */
+function tube(points: THREE.Vector3[], radius: number, seg = 28, radial = 10): THREE.BufferGeometry {
+  return new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), seg, radius, radial, false);
 }
 
 function mesh(geo: THREE.BufferGeometry, material: THREE.Material, x = 0, y = 0, z = 0): THREE.Mesh {
@@ -21,35 +104,92 @@ function mesh(geo: THREE.BufferGeometry, material: THREE.Material, x = 0, y = 0,
   m.position.set(x, y, z);
   return m;
 }
-const sphere = (r: number, w = 20, h = 16) => new THREE.SphereGeometry(r, w, h);
-const capsule = (r: number, len: number) => new THREE.CapsuleGeometry(r, len, 6, 12);
-const cone = (r: number, h: number, seg = 14) => new THREE.ConeGeometry(r, h, seg);
-const box = (w: number, h: number, d: number) => new THREE.BoxGeometry(w, h, d);
+/** Peça principal: projeta sombra (detalhes pequenos ficam fora, por custo). */
+function shadowed(m: THREE.Mesh): THREE.Mesh { m.castShadow = true; return m; }
+/** Esfera achatada (bochecha, mancha, barriga, ponta de tênis...). */
+function blob(r: number, material: THREE.Material, x: number, y: number, z: number,
+  sx = 1, sy = 1, sz = 1): THREE.Mesh {
+  const m = mesh(sphere(r), material, x, y, z);
+  m.scale.set(sx, sy, sz);
+  return m;
+}
 
+// ---------------------------------------------------------------- rosto
 function eye(r: number, iris = '#1f2937'): THREE.Group {
   const g = new THREE.Group();
-  g.add(mesh(sphere(r, 16, 12), mat('#ffffff', 0.35)));
-  g.add(mesh(sphere(r * 0.55, 14, 10), mat(iris, 0.3), 0, 0, r * 0.72));
-  g.add(mesh(sphere(r * 0.2, 8, 8), mat('#ffffff', 0.2), r * 0.22, r * 0.3, r * 1.05));
+  g.add(mesh(sphere(r), mat('#ffffff', 0.32)));
+  // Íris + pupila + dois brilhos: olhar vivo de longe.
+  g.add(mesh(sphere(r * 0.58, 22, 18), mat(iris, 0.28), 0, 0, r * 0.68));
+  g.add(mesh(sphere(r * 0.34, 18, 14), mat('#111827', 0.25), 0, 0, r * 1.02));
+  g.add(mesh(sphere(r * 0.2, 12, 10), mat('#ffffff', 0.15), r * 0.24, r * 0.32, r * 1.28));
+  g.add(mesh(sphere(r * 0.1, 10, 8), mat('#ffffff', 0.15), -r * 0.2, -r * 0.22, r * 1.3));
   return g;
 }
 
-/** Silhueta crescente de banana extrudada — lê de longe, de lado. */
+/** Sobrancelha curta e arredondada (cápsula achatada). */
+function brow(len: number, color: string, x: number, y: number, z: number, tilt: number): THREE.Mesh {
+  const b = mesh(capsule(len * 0.16, len), mat(color, 0.7), x, y, z);
+  b.rotation.z = Math.PI / 2 + tilt;
+  b.scale.z = 0.55;
+  return b;
+}
+
+/** Bochecha rosada com pontinho de luz. */
+function cheek(r: number, x: number, y: number, z: number, color = '#fda4af'): THREE.Group {
+  const g = new THREE.Group();
+  g.position.set(x, y, z);
+  g.add(blob(r, mat(color, 0.85), 0, 0, 0, 1, 0.68, 0.38));
+  g.add(blob(r * 0.32, mat('#fff1f2', 0.6), -r * 0.3, r * 0.25, r * 0.3, 1, 0.7, 0.4));
+  return g;
+}
+
+/** Boca sorridente: arco suave + língua discreta. */
+function smile(r: number, x: number, y: number, z: number, tongue = true): THREE.Group {
+  const g = new THREE.Group();
+  g.position.set(x, y, z);
+  const arc = mesh(torus(r, r * 0.3, Math.PI), mat('#7c2d12', 0.55));
+  arc.rotation.z = Math.PI;
+  g.add(arc);
+  if (tongue) g.add(blob(r * 0.52, mat('#fb7185', 0.7), 0, -r * 0.72, -r * 0.1, 1, 0.55, 0.45));
+  return g;
+}
+
+// ---------------------------------------------------------------- banana
+/** Silhueta crescente de banana extrudada — lê de longe, de lado. Em cache:
+ *  herói, moedas, emblemas e placa da porta reusam a mesma geometria. */
 export function bananaBodyGeometry(scale = 1): THREE.BufferGeometry {
-  const s = new THREE.Shape();
-  // Crescente: curva externa e interna encontrando nas pontas.
-  s.moveTo(-0.34, 0.62);
-  s.bezierCurveTo(-0.52, 0.18, -0.46, -0.42, -0.08, -0.66);
-  s.bezierCurveTo(0.12, -0.78, 0.34, -0.72, 0.4, -0.52);
-  s.bezierCurveTo(0.18, -0.44, 0.02, -0.1, 0.02, 0.3);
-  s.bezierCurveTo(0.02, 0.52, 0.1, 0.66, 0.2, 0.74);
-  s.bezierCurveTo(0.02, 0.8, -0.2, 0.76, -0.34, 0.62);
-  const geo = new THREE.ExtrudeGeometry(s, {
-    depth: 0.42, bevelEnabled: true, bevelThickness: 0.09, bevelSize: 0.08, bevelSegments: 3, curveSegments: 24,
+  return cached(`banana|${r3(scale)}`, () => {
+    const s = new THREE.Shape();
+    // Crescente: curva externa e interna encontrando nas pontas.
+    s.moveTo(-0.34, 0.62);
+    s.bezierCurveTo(-0.52, 0.18, -0.46, -0.42, -0.08, -0.66);
+    s.bezierCurveTo(0.12, -0.78, 0.34, -0.72, 0.4, -0.52);
+    s.bezierCurveTo(0.18, -0.44, 0.02, -0.1, 0.02, 0.3);
+    s.bezierCurveTo(0.02, 0.52, 0.1, 0.66, 0.2, 0.74);
+    s.bezierCurveTo(0.02, 0.8, -0.2, 0.76, -0.34, 0.62);
+    const geo = new THREE.ExtrudeGeometry(s, {
+      depth: 0.4, bevelEnabled: true, bevelThickness: 0.11, bevelSize: 0.09,
+      bevelSegments: 6, curveSegments: 40,
+    });
+    geo.translate(0, 0, -0.2);
+    geo.scale(scale, scale, scale);
+    return geo;
   });
-  geo.translate(0, 0, -0.21);
-  geo.scale(scale, scale, scale);
-  return geo;
+}
+
+/** Sulcos longitudinais da casca seguindo o crescente (tubos finos). */
+function bananaGrooves(scale: number, z: number, color: string, radius: number): THREE.Group {
+  const g = new THREE.Group();
+  const lines: ReadonlyArray<ReadonlyArray<readonly [number, number]>> = [
+    [[-0.3, 0.52], [-0.42, 0.05], [-0.34, -0.42], [-0.05, -0.62]], // quina externa
+    [[-0.12, 0.58], [-0.2, 0.05], [-0.14, -0.4], [0.1, -0.6]],    // sulco do meio
+    [[0.08, 0.6], [0.0, 0.15], [0.04, -0.28], [0.26, -0.5]],      // sulco interno
+  ];
+  for (const line of lines) {
+    const pts = line.map(([x, y]) => new THREE.Vector3(x * scale, y * scale, z));
+    g.add(mesh(tube(pts, radius, 24, 8), mat(color, 0.5)));
+  }
+  return g;
 }
 
 export interface HeroRig {
@@ -67,27 +207,41 @@ export function makeHero(skinColor = '#ffd23f', accent = '#ef4444'): HeroRig {
   body.position.y = 0.78;
   group.add(body);
 
-  const banana = mesh(bananaBodyGeometry(0.92), mat(skinColor, 0.5));
-  banana.castShadow = true;
+  const banana = shadowed(mesh(bananaBodyGeometry(0.92), mat(skinColor, 0.48)));
   body.add(banana);
-  // Quina central clara (brilho da casca)
-  const ridge = mesh(capsule(0.045, 0.85), mat('#fff3b0', 0.45), -0.3, 0, 0.26);
-  ridge.rotation.z = 0.32;
+  // Sulcos + quina clara da casca (frente e verso, para virar sem perder detalhe)
+  body.add(bananaGrooves(0.92, 0.27, '#f5b301', 0.016));
+  const backGrooves = bananaGrooves(0.92, -0.27, '#f5b301', 0.016);
+  body.add(backGrooves);
+  const ridge = mesh(capsule(0.04, 0.8), mat('#fff3b0', 0.42), -0.31, 0, 0.27);
+  ridge.rotation.z = 0.3;
+  ridge.scale.z = 0.6;
   body.add(ridge);
-  // Talo
-  const stem = mesh(capsule(0.07, 0.16), mat('#65a30d', 0.7), -0.12, 0.74, 0);
+  // Barriguinha creme discreta na parte baixa da frente
+  body.add(blob(0.2, mat('#fff7d6', 0.65), 0.02, -0.42, 0.24, 1.05, 0.95, 0.45));
+  // Ponta inferior marrom (o "umbigo" da banana)
+  body.add(blob(0.055, mat('#92400e', 0.7), 0.3, -0.56, 0.05, 1, 0.8, 1));
+  // Talo com anel e ponta arredondada
+  const stem = new THREE.Group();
+  stem.position.set(-0.12, 0.72, 0);
   stem.rotation.z = -0.5;
+  const stemBody = shadowed(mesh(capsule(0.065, 0.15), mat('#65a30d', 0.65), 0, 0.05, 0));
+  const stemRing = mesh(torus(0.07, 0.022), mat('#4d7c0f', 0.65), 0, -0.02, 0);
+  stemRing.rotation.x = Math.PI / 2;
+  stem.add(stemBody, stemRing, blob(0.05, mat('#84cc16', 0.6), 0, 0.17, 0));
   body.add(stem);
-  // Cascas abertas no topo (3 abas)
+  // Cascas abertas no topo (3 abas com miolo claro)
   const peel = new THREE.Group();
   peel.position.set(-0.05, 0.62, 0);
   for (let i = 0; i < 3; i++) {
-    const flap = mesh(cone(0.13, 0.42, 10), mat('#facc15', 0.55), 0, 0.16, 0);
     const pivot = new THREE.Group();
     pivot.rotation.z = -0.7 + i * 0.55;
     pivot.rotation.y = (i - 1) * 0.7;
-    flap.scale.z = 0.45;
-    pivot.add(flap);
+    const flap = shadowed(mesh(cone(0.13, 0.44), mat('#facc15', 0.52), 0, 0.17, 0));
+    flap.scale.z = 0.42;
+    const inner = mesh(cone(0.09, 0.36), mat('#fef9c3', 0.6), 0, 0.15, 0.035);
+    inner.scale.z = 0.3;
+    pivot.add(flap, inner);
     peel.add(pivot);
   }
   body.add(peel);
@@ -98,26 +252,39 @@ export function makeHero(skinColor = '#ffd23f', accent = '#ef4444'): HeroRig {
   const eR = eye(0.105); eR.position.set(0.13, 0.3, 0.3);
   eyes.add(eL, eR);
   body.add(eyes);
-  const cheekL = mesh(sphere(0.075, 12, 10), mat('#fda4af', 0.8), -0.3, 0.08, 0.3);
-  cheekL.scale.set(1, 0.7, 0.4);
-  const cheekR = cheekL.clone(); cheekR.position.x = 0.28;
-  body.add(cheekL, cheekR);
-  const mouth = mesh(new THREE.TorusGeometry(0.09, 0.028, 8, 16, Math.PI), mat('#7c2d12', 0.6), -0.01, 0.1, 0.34);
-  mouth.rotation.z = Math.PI;
-  body.add(mouth);
-  // Lenço/acessório da skin
-  const scarf = mesh(new THREE.TorusGeometry(0.3, 0.09, 10, 20), mat(accent, 0.75), -0.02, -0.32, 0.02);
-  scarf.rotation.x = Math.PI / 2.25;
-  scarf.scale.set(1, 1, 0.8);
+  body.add(brow(0.09, '#92400e', -0.17, 0.44, 0.34, 0.18));
+  body.add(brow(0.09, '#92400e', 0.13, 0.46, 0.34, -0.18));
+  body.add(blob(0.035, mat('#f59e0b', 0.55), -0.01, 0.19, 0.37, 1, 0.8, 0.7)); // narizinho
+  body.add(cheek(0.08, -0.31, 0.07, 0.29));
+  body.add(cheek(0.08, 0.29, 0.09, 0.29));
+  body.add(smile(0.09, -0.01, 0.11, 0.35));
+  // Lenço da skin: volta suave + nó + ponta pendurada com listra
+  const scarf = new THREE.Group();
+  scarf.position.set(-0.02, -0.32, 0.02);
+  const scarfRing = shadowed(mesh(torus(0.29, 0.095), mat(accent, 0.78)));
+  scarfRing.rotation.x = Math.PI / 2.25;
+  scarfRing.scale.set(1, 1, 0.85);
+  const knot = blob(0.09, mat(accent, 0.78), 0.24, -0.05, 0.22, 1, 0.85, 0.85);
+  const tail = mesh(capsule(0.07, 0.2), mat(accent, 0.78), 0.3, -0.24, 0.2);
+  tail.rotation.z = 0.22;
+  tail.scale.z = 0.55;
+  const tailStripe = mesh(torus(0.072, 0.02), mat('#ffffff', 0.7), 0.335, -0.36, 0.2);
+  tailStripe.rotation.x = Math.PI / 2;
+  tailStripe.scale.set(1, 0.6, 1);
+  scarf.add(scarfRing, knot, tail, tailStripe);
   body.add(scarf);
 
   const mkArm = (side: 1 | -1): THREE.Group => {
     const pivot = new THREE.Group();
     pivot.position.set(side * 0.34, 0.12, 0.02);
-    const arm = mesh(capsule(0.075, 0.3), mat('#facc15', 0.6), 0, -0.2, 0);
-    const glove = mesh(sphere(0.115, 14, 12), mat('#ffffff', 0.55), 0, -0.42, 0);
-    glove.castShadow = true;
-    pivot.add(arm, glove);
+    const shoulder = blob(0.1, mat(skinColor, 0.55), 0, 0, 0);
+    const arm = shadowed(mesh(capsule(0.075, 0.3), mat(skinColor, 0.55), 0, -0.2, 0));
+    // Luva branca com punho e polegar
+    const cuff = mesh(torus(0.085, 0.032), mat('#ffffff', 0.6), 0, -0.38, 0);
+    cuff.rotation.x = Math.PI / 2;
+    const glove = shadowed(blob(0.12, mat('#ffffff', 0.52), 0, -0.5, 0, 1, 1.08, 1));
+    const thumb = blob(0.055, mat('#ffffff', 0.52), -side * 0.1, -0.46, 0.05, 1, 1.25, 1);
+    pivot.add(shoulder, arm, cuff, glove, thumb);
     pivot.rotation.z = side * 0.35;
     body.add(pivot);
     return pivot;
@@ -125,15 +292,23 @@ export function makeHero(skinColor = '#ffd23f', accent = '#ef4444'): HeroRig {
   const mkLeg = (side: 1 | -1): THREE.Group => {
     const pivot = new THREE.Group();
     pivot.position.set(side * 0.16, 0.34, 0);
-    const leg = mesh(capsule(0.085, 0.18), mat('#facc15', 0.6), 0, -0.13, 0);
+    const leg = shadowed(mesh(capsule(0.085, 0.18), mat(skinColor, 0.55), 0, -0.13, 0));
+    // Meia branca entre perna e tênis
+    const sock = mesh(capsule(0.088, 0.05), mat('#ffffff', 0.7), 0, -0.26, 0);
     const shoe = new THREE.Group();
-    shoe.position.set(0.05, -0.3, 0);
-    const shoeBody = mesh(sphere(0.15, 16, 12), mat(accent, 0.5));
-    shoeBody.scale.set(1.45, 0.72, 0.95);
-    shoeBody.castShadow = true;
-    const sole = mesh(box(0.42, 0.07, 0.26), mat('#ffffff', 0.6), 0.02, -0.09, 0);
-    shoe.add(shoeBody, sole);
-    pivot.add(leg, shoe);
+    shoe.position.set(0.05, -0.32, 0);
+    const shoeBody = shadowed(blob(0.15, mat(accent, 0.48), 0, 0, 0, 1.5, 0.74, 0.98));
+    const toeCap = blob(0.11, mat('#ffffff', 0.5), 0.16, -0.015, 0, 1.05, 0.68, 1.05);
+    const sole = shadowed(mesh(roundedBox(0.46, 0.085, 0.29, 0.04), mat('#ffffff', 0.58), 0.02, -0.1, 0));
+    shoe.add(shoeBody, toeCap, sole);
+    // Cadarços: duas barrinhas brancas sobre o peito do pé
+    for (let i = 0; i < 2; i++) {
+      const lace = mesh(capsule(0.022, 0.13), mat('#ffffff', 0.6), 0.02 + i * 0.09, 0.1 - i * 0.012, 0);
+      lace.rotation.x = Math.PI / 2;
+      lace.rotation.y = (i ? -1 : 1) * 0.18;
+      shoe.add(lace);
+    }
+    pivot.add(leg, sock, shoe);
     group.add(pivot);
     return pivot;
   };
@@ -141,51 +316,92 @@ export function makeHero(skinColor = '#ffd23f', accent = '#ef4444'): HeroRig {
   return { group, body, armL: mkArm(-1), armR: mkArm(1), legL: mkLeg(-1), legR: mkLeg(1), peel, eyes };
 }
 
-export function makePineapple(): THREE.Group {
-  const g = new THREE.Group();
-  // Corpo oval com textura xadrez gerada em canvas
-  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+// ---------------------------------------------------------------- abacaxi
+let pineappleMat: THREE.MeshStandardMaterial | null = null;
+function pineappleMaterial(): THREE.MeshStandardMaterial {
+  if (pineappleMat) return pineappleMat;
+  // Casca xadrez em canvas: losangos com centro claro e sulco escuro,
+  // reusada como bump para o relevo acompanhar o desenho.
+  const cv = document.createElement('canvas'); cv.width = cv.height = 256;
   const ctx = cv.getContext('2d')!;
-  ctx.fillStyle = '#f59e0b'; ctx.fillRect(0, 0, 128, 128);
-  ctx.strokeStyle = '#b45309'; ctx.lineWidth = 5;
-  for (let i = -128; i < 256; i += 32) {
-    ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i + 128, 128); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(i + 128, 0); ctx.lineTo(i, 128); ctx.stroke();
+  const grad = ctx.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0, '#fbbf24'); grad.addColorStop(1, '#f59e0b');
+  ctx.fillStyle = grad; ctx.fillRect(0, 0, 256, 256);
+  const cell = 64;
+  for (let row = -1; row < 5; row++) {
+    for (let col = -1; col < 5; col++) {
+      const cx = col * cell + (row % 2 ? cell / 2 : 0);
+      const cy = row * cell;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - cell / 2); ctx.lineTo(cx + cell / 2, cy);
+      ctx.lineTo(cx, cy + cell / 2); ctx.lineTo(cx - cell / 2, cy);
+      ctx.closePath();
+      ctx.fillStyle = (row + col) % 2 ? '#f59e0b' : '#fbbf24';
+      ctx.fill();
+      ctx.strokeStyle = '#b45309'; ctx.lineWidth = 7; ctx.stroke();
+      ctx.beginPath(); ctx.arc(cx, cy, 7, 0, Math.PI * 2);
+      ctx.fillStyle = '#92400e'; ctx.fill();
+      ctx.beginPath(); ctx.arc(cx - 10, cy - 12, 5, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255,247,214,0.75)'; ctx.fill();
+    }
   }
   const tex = new THREE.CanvasTexture(cv);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(2, 1.4);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(2.4, 1.7);
   tex.colorSpace = THREE.SRGBColorSpace;
-  const bodyMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.65 });
-  const body = mesh(sphere(0.52, 24, 20), bodyMat, 0, 0.62, 0);
+  tex.anisotropy = 4;
+  pineappleMat = new THREE.MeshStandardMaterial({
+    map: tex, bumpMap: tex, bumpScale: 0.25, roughness: 0.62, metalness: 0, envMapIntensity: 0.5,
+  });
+  return pineappleMat;
+}
+
+export function makePineapple(): THREE.Group {
+  const g = new THREE.Group();
+  const body = shadowed(mesh(sphere(0.52, 36, 28), pineappleMaterial(), 0, 0.62, 0));
   body.scale.set(0.88, 1.18, 0.88);
-  body.castShadow = true;
   g.add(body);
-  // Coroa de folhas
+  // Base da coroa
+  const crownBase = mesh(torus(0.2, 0.07), mat('#15803d', 0.65), 0, 1.22, 0);
+  crownBase.rotation.x = Math.PI / 2;
+  g.add(crownBase);
+  // Coroa de folhas com nervura central
   for (let i = 0; i < 7; i++) {
-    const leaf = mesh(cone(0.11, 0.62, 8), mat(i % 2 ? '#16a34a' : '#22c55e', 0.6), 0, 1.42, 0);
+    const leafColor = i % 2 ? '#16a34a' : '#22c55e';
+    const leaf = shadowed(mesh(cone(0.115, 0.66), mat(leafColor, 0.58), 0, 0.3, 0));
+    leaf.scale.z = 0.38;
+    const vein = mesh(capsule(0.016, 0.44), mat('#bbf7d0', 0.6), 0, 0.3, 0.045);
+    vein.scale.z = 0.5;
     const pivot = new THREE.Group();
     pivot.position.y = 1.18;
-    leaf.position.y = 0.28;
-    leaf.scale.z = 0.4;
     pivot.rotation.z = (i - 3) * 0.34;
     pivot.rotation.y = (i % 3 - 1) * 0.5;
-    pivot.add(leaf);
+    pivot.add(leaf, vein);
     g.add(pivot);
   }
-  const eL = eye(0.085); eL.position.set(-0.17, 0.82, 0.42);
-  const eR = eye(0.085); eR.position.set(0.17, 0.82, 0.42);
+  const eL = eye(0.085); eL.position.set(-0.17, 0.84, 0.42);
+  const eR = eye(0.085); eR.position.set(0.17, 0.84, 0.42);
   g.add(eL, eR);
-  const mouth = mesh(new THREE.TorusGeometry(0.08, 0.024, 8, 16, Math.PI), mat('#7c2d12', 0.6), 0, 0.62, 0.46);
-  mouth.rotation.z = Math.PI;
-  g.add(mouth);
+  g.add(brow(0.07, '#92400e', -0.17, 0.99, 0.45, 0.15));
+  g.add(brow(0.07, '#92400e', 0.17, 0.99, 0.45, -0.15));
+  g.add(cheek(0.07, -0.3, 0.66, 0.38));
+  g.add(cheek(0.07, 0.3, 0.66, 0.38));
+  g.add(smile(0.08, 0, 0.64, 0.47));
   for (const side of [-1, 1] as const) {
-    const arm = mesh(capsule(0.06, 0.26), mat('#d97706', 0.65), side * 0.52, 0.72, 0);
-    arm.rotation.z = side * -0.9;
+    // Braço com pivô no ombro: Game.tsx anima rotation.z do 'armR'
+    // em torno de -0.9 (acenando para cima); o esquerdo espelha em +0.9.
+    const arm = new THREE.Group();
+    arm.position.set(side * 0.42, 0.78, 0);
+    arm.rotation.z = side * 0.9;
     arm.name = side < 0 ? 'armL' : 'armR';
+    const limb = shadowed(mesh(capsule(0.062, 0.26), mat('#d97706', 0.62), 0, 0.17, 0));
+    const hand = shadowed(blob(0.095, mat('#f59e0b', 0.58), 0, 0.4, 0, 1, 1.1, 1));
+    const thumb = blob(0.045, mat('#f59e0b', 0.58), -side * 0.08, 0.36, 0.04, 1, 1.3, 1);
+    arm.add(limb, hand, thumb);
     g.add(arm);
-    const foot = mesh(sphere(0.13, 14, 10), mat('#92400e', 0.65), side * 0.22, 0.07, 0.08);
-    foot.scale.set(1.3, 0.55, 1);
-    g.add(foot);
+    // Pé com solinha
+    const foot = shadowed(blob(0.135, mat('#92400e', 0.62), side * 0.22, 0.08, 0.1, 1.35, 0.58, 1.05));
+    const sole = mesh(roundedBox(0.36, 0.06, 0.26, 0.03), mat('#fff7e0', 0.65), side * 0.22 + 0.02, 0.03, 0.1);
+    g.add(foot, sole);
   }
   return g;
 }
@@ -210,6 +426,12 @@ export const MONSTER_LOOKS: MonsterLook[] = [
 
 export interface MonsterRig { group: THREE.Group; body: THREE.Group; head: THREE.Group; limbs: THREE.Group[]; wings: THREE.Group[] }
 
+// Asa translúcida compartilhada por todos os monstros.
+const wingMaterial = new THREE.MeshStandardMaterial({
+  color: '#bae6fd', roughness: 0.22, metalness: 0, transparent: true, opacity: 0.5,
+  side: THREE.DoubleSide, envMapIntensity: 0.8,
+});
+
 export function makeMonster(kind: number, scale = 1): MonsterRig {
   const look = MONSTER_LOOKS[kind % MONSTER_LOOKS.length];
   const group = new THREE.Group();
@@ -219,44 +441,71 @@ export function makeMonster(kind: number, scale = 1): MonsterRig {
   const limbs: THREE.Group[] = [];
   const wings: THREE.Group[] = [];
 
-  const torso = mesh(sphere(0.46, 22, 18), mat(look.body, 0.7));
+  const torso = shadowed(mesh(sphere(0.46, 34, 26), mat(look.body, 0.68)));
   torso.scale.set(1.15, 0.92, 0.9);
-  torso.castShadow = true;
   body.add(torso);
-  const belly = mesh(sphere(0.34, 18, 14), mat('#fff7e0', 0.8), 0.08, -0.12, 0.22);
-  belly.scale.set(1, 0.9, 0.65);
+  // Barriga creme com costurinhas (arcos finos)
+  const belly = blob(0.34, mat('#fff7e0', 0.82), 0.08, -0.12, 0.22, 1, 0.9, 0.65);
   body.add(belly);
-  // Rabo
-  const tail = mesh(cone(0.14, 0.62, 10), mat(look.body, 0.7), -0.62, 0.02, 0);
-  tail.rotation.z = 1.85;
-  body.add(tail);
-  // Espinhos/escamas nas costas
   for (let i = 0; i < 3; i++) {
-    const spike = mesh(cone(0.1, 0.26, 8), mat(look.accent, 0.6), -0.3 + i * 0.28, 0.42 - Math.abs(i - 1) * 0.06, 0);
+    const stitch = mesh(torus(0.2 - i * 0.015, 0.014, Math.PI * 0.9), mat('#d6c9a8', 0.8),
+      0.08, 0.02 - i * 0.14, 0.42 - i * 0.02);
+    stitch.rotation.z = Math.PI * 1.05;
+    stitch.scale.set(1, 0.55, 0.5);
+    body.add(stitch);
+  }
+  // Manchinhas nas costas/lateral (accent achatado sobre a superfície)
+  const spots: ReadonlyArray<readonly [number, number, number, number]> = [
+    [-0.32, 0.24, 0.3, 0.09], [-0.05, 0.34, 0.26, 0.07], [0.18, 0.2, 0.34, 0.06],
+    [-0.42, -0.05, 0.24, 0.07], [-0.2, 0.28, -0.3, 0.08],
+  ];
+  for (const [sx, sy, sz, sr] of spots) {
+    const spot = blob(sr, mat(look.accent, 0.7), sx, sy, sz, 1, 0.85, 0.35);
+    spot.lookAt(sx * 2, sy * 2 + 0.52, sz * 2);
+    body.add(spot);
+  }
+  // Rabo curvo em tubo com ponta arredondada
+  const tailPts = [
+    new THREE.Vector3(-0.48, 0.02, 0), new THREE.Vector3(-0.72, 0.06, 0),
+    new THREE.Vector3(-0.88, 0.2, 0), new THREE.Vector3(-0.92, 0.38, 0),
+  ];
+  const tail = shadowed(mesh(tube(tailPts, 0.085, 20, 12), mat(look.body, 0.68)));
+  const tailTip = blob(0.1, mat(look.accent, 0.62), -0.92, 0.42, 0, 0.9, 1.15, 0.9);
+  body.add(tail, tailTip);
+  // Espinhos arredondados nas costas (cone suave + pontinha esfera)
+  for (let i = 0; i < 3; i++) {
+    const spike = new THREE.Group();
+    spike.position.set(-0.3 + i * 0.28, 0.4 - Math.abs(i - 1) * 0.06, 0);
     spike.rotation.z = -0.25;
+    const spikeBody = shadowed(mesh(cone(0.1, 0.27), mat(look.accent, 0.58), 0, 0.08, 0));
+    spikeBody.scale.z = 0.7;
+    spike.add(spikeBody, blob(0.035, mat(look.accent, 0.58), 0, 0.22, 0));
     body.add(spike);
   }
-  // Perninhas
+  // Perninhas com pezinho e dedinhos
   for (const [lx, lz] of [[-0.3, 0.22], [0.3, 0.22], [-0.3, -0.22], [0.3, -0.22]] as const) {
     const pivot = new THREE.Group();
     pivot.position.set(lx, 0.34, lz);
-    const leg = mesh(capsule(0.085, 0.2), mat(look.body, 0.7), 0, -0.16, 0);
-    const foot = mesh(sphere(0.11, 12, 10), mat(look.accent, 0.65), 0.05, -0.32, 0);
-    foot.scale.set(1.35, 0.6, 1);
+    const leg = shadowed(mesh(capsule(0.085, 0.2), mat(look.body, 0.68), 0, -0.16, 0));
+    const foot = shadowed(blob(0.11, mat(look.accent, 0.62), 0.05, -0.32, 0, 1.4, 0.6, 1.05));
     pivot.add(leg, foot);
+    for (const dz of [-0.055, 0.055]) {
+      pivot.add(blob(0.042, mat('#fff7e0', 0.6), 0.19, -0.34, dz, 1.15, 0.7, 1));
+    }
     group.add(pivot);
     limbs.push(pivot);
   }
-  // Asas translúcidas (híbridos voadores ganham sempre — charme)
+  // Asas translúcidas de dois lóbulos com nervura (híbridos voadores)
   for (const side of [-1, 1] as const) {
     const pivot = new THREE.Group();
     pivot.position.set(-0.1, 0.82, side * 0.3);
-    const wingMat = new THREE.MeshStandardMaterial({
-      color: '#bae6fd', roughness: 0.25, transparent: true, opacity: 0.55, side: THREE.DoubleSide,
-    });
-    const wing = mesh(sphere(0.34, 16, 12), wingMat, -0.14, 0.1, side * 0.3);
-    wing.scale.set(1.25, 0.55, 0.16);
-    pivot.add(wing);
+    const wing = mesh(sphere(0.34, 26, 20), wingMaterial, -0.14, 0.1, side * 0.3);
+    wing.scale.set(1.3, 0.55, 0.14);
+    const wingSmall = mesh(sphere(0.22, 22, 16), wingMaterial, -0.3, -0.04, side * 0.24);
+    wingSmall.scale.set(1.2, 0.5, 0.13);
+    const vein = mesh(capsule(0.014, 0.5), mat('#e0f2fe', 0.4), -0.16, 0.1, side * 0.34);
+    vein.rotation.z = Math.PI / 2.3;
+    pivot.add(wing, wingSmall, vein);
     group.add(pivot);
     wings.push(pivot);
   }
@@ -265,159 +514,344 @@ export function makeMonster(kind: number, scale = 1): MonsterRig {
   const head = new THREE.Group();
   head.position.set(0.48, 0.92, 0);
   group.add(head);
-  const skull = mesh(sphere(0.34, 22, 18), mat(look.head, 0.65));
-  skull.castShadow = true;
+  const skull = shadowed(mesh(sphere(0.34, 34, 26), mat(look.head, 0.62)));
   head.add(skull);
-  const muzzle = mesh(sphere(0.2, 16, 12), mat('#fff7e0', 0.8), 0.2, -0.1, 0.12);
-  muzzle.scale.set(1.05, 0.75, 0.9);
+  // Topete / franja accent
+  head.add(blob(0.16, mat(look.accent, 0.65), -0.04, 0.3, 0.02, 1.15, 0.55, 1));
+  const muzzle = blob(0.2, mat('#fff7e0', 0.82), 0.2, -0.1, 0.12, 1.05, 0.75, 0.9);
   head.add(muzzle);
-  const nose = mesh(sphere(0.07, 12, 10), mat('#1f2937', 0.5), 0.38, -0.04, 0.14);
+  const nose = blob(0.072, mat('#1f2937', 0.42), 0.38, -0.03, 0.14, 1, 0.85, 1.1);
   head.add(nose);
-  // Dentes
+  head.add(blob(0.022, mat('#ffffff', 0.3), 0.42, 0.01, 0.18)); // brilho do focinho
+  // Boca + dentinhos arredondados
+  const mouth = mesh(torus(0.11, 0.022, Math.PI * 0.85), mat('#7c2d12', 0.55), 0.3, -0.14, 0.14);
+  mouth.rotation.set(0.2, 0.5, Math.PI * 1.08);
+  head.add(mouth);
   for (const dz of [-0.08, 0.1]) {
-    const tooth = mesh(cone(0.04, 0.13, 8), mat('#ffffff', 0.4), 0.34, -0.22, 0.12 + dz);
+    const tooth = mesh(cone(0.042, 0.14, 16), mat('#ffffff', 0.38), 0.34, -0.23, 0.12 + dz);
     tooth.rotation.x = Math.PI;
-    head.add(tooth);
+    head.add(tooth, blob(0.02, mat('#ffffff', 0.38), 0.34, -0.3, 0.12 + dz));
   }
   const eL = eye(0.095, '#7c2d12'); eL.position.set(0.14, 0.14, 0.27);
   const eR = eye(0.095, '#7c2d12'); eR.position.set(0.3, 0.16, 0.05);
   eR.rotation.y = 0.7;
   head.add(eL, eR);
-  // Orelhas/chifres conforme o híbrido
+  // Sobrancelhas bravinhas (fofo, não assustador) + bochecha
+  const browL = brow(0.08, look.accent, 0.13, 0.3, 0.3, -0.35);
+  const browR = brow(0.08, look.accent, 0.32, 0.32, 0.12, 0.3);
+  browR.rotation.y = 0.7;
+  head.add(browL, browR);
+  head.add(cheek(0.065, 0.02, -0.12, 0.3));
+  // Orelhas/chifres conforme o híbrido, sempre com miolo
   const earKind = kind % 3;
   for (const side of [-1, 1] as const) {
     if (earKind === 0) {
-      const ear = mesh(cone(0.11, 0.3, 10), mat(look.head, 0.65), -0.05, 0.36, side * 0.2);
+      const ear = new THREE.Group();
+      ear.position.set(-0.05, 0.34, side * 0.2);
       ear.rotation.x = side * 0.35;
+      const outer = shadowed(mesh(cone(0.11, 0.32), mat(look.head, 0.62), 0, 0.08, 0));
+      outer.scale.z = 0.65;
+      const inner = mesh(cone(0.065, 0.22, 16), mat('#fda4af', 0.7), 0.02, 0.06, side * 0.045);
+      inner.scale.z = 0.4;
+      ear.add(outer, inner, blob(0.032, mat(look.head, 0.62), 0, 0.25, 0));
       head.add(ear);
     } else if (earKind === 1) {
-      const ear = mesh(sphere(0.13, 14, 12), mat(look.accent, 0.65), -0.08, 0.3, side * 0.24);
-      ear.scale.set(0.7, 1, 0.45);
-      head.add(ear);
+      const ear = shadowed(blob(0.135, mat(look.accent, 0.62), -0.08, 0.3, side * 0.24, 0.7, 1, 0.45));
+      const inner = blob(0.085, mat('#fda4af', 0.72), -0.06, 0.3, side * 0.29, 0.6, 0.9, 0.3);
+      head.add(ear, inner);
     } else {
-      const horn = mesh(cone(0.07, 0.34, 10), mat('#fef3c7', 0.5), -0.02, 0.4, side * 0.18);
+      const horn = new THREE.Group();
+      horn.position.set(-0.02, 0.36, side * 0.18);
       horn.rotation.x = side * 0.5;
+      const hornBody = shadowed(mesh(cone(0.072, 0.36), mat('#fef3c7', 0.48), 0, 0.1, 0));
+      const hornRing = mesh(torus(0.062, 0.016), mat('#f59e0b', 0.55), 0, 0.02, 0);
+      hornRing.rotation.x = Math.PI / 2;
+      horn.add(hornBody, hornRing, blob(0.03, mat('#fef3c7', 0.48), 0, 0.29, 0));
       head.add(horn);
     }
   }
-  // Juba para leões (kind 10, 11)
+  // Juba fofa para leões (kind 10, 11): anel de bolinhas em vez de torus cru
   if (kind === 10 || kind === 11) {
-    const mane = mesh(new THREE.TorusGeometry(0.36, 0.17, 10, 20), mat('#b45309', 0.85, true), -0.06, 0.02, 0);
+    const mane = new THREE.Group();
+    mane.position.set(-0.08, 0.02, 0);
     mane.rotation.y = Math.PI / 2.4;
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      const puff = shadowed(blob(0.15, mat(i % 2 ? '#b45309' : '#d97706', 0.85),
+        Math.cos(a) * 0.37, Math.sin(a) * 0.37, 0, 1, 1, 0.8));
+      mane.add(puff);
+    }
     head.add(mane);
   }
   group.scale.setScalar(scale);
   return { group, body, head, limbs, wings };
 }
 
+// ---------------------------------------------------------------- robô lunar
 export function makeRobot(): THREE.Group {
   const g = new THREE.Group();
-  const bodyMat = mat('#e2e8f0', 0.35);
-  const accent = mat('#38bdf8', 0.4);
-  const torso = mesh(sphere(0.42, 22, 18), bodyMat, 0, 0.85, 0);
-  torso.scale.set(1, 1.08, 0.88);
-  torso.castShadow = true;
+  const bodyMat = mat('#e2e8f0', 0.34);
+  const accent = mat('#38bdf8', 0.42);
+  // Tronco ovoide em lathe (perfil suave, sem emenda de esfera achatada)
+  const torso = shadowed(mesh(lathe([
+    [0.02, -0.44], [0.26, -0.4], [0.4, -0.22], [0.45, 0.02], [0.42, 0.24], [0.3, 0.4], [0.12, 0.48],
+  ]), bodyMat, 0, 0.85, 0));
+  torso.scale.z = 0.9;
   g.add(torso);
-  const bellyLight = mesh(sphere(0.16, 16, 12), new THREE.MeshStandardMaterial({
-    color: '#7dd3fc', emissive: '#0ea5e9', emissiveIntensity: 0.9, roughness: 0.3,
-  }), 0, 0.8, 0.36);
-  g.add(bellyLight);
-  const head = mesh(sphere(0.34, 22, 18), bodyMat, 0, 1.52, 0);
-  head.castShadow = true;
+  // Cinturão + luz da barriga com anel
+  const belt = mesh(torus(0.4, 0.045), accent, 0, 0.58, 0);
+  belt.rotation.x = Math.PI / 2;
+  belt.scale.set(1, 0.9, 1);
+  g.add(belt);
+  const bellyRing = mesh(torus(0.17, 0.035), accent, 0, 0.82, 0.37);
+  const bellyLight = mesh(sphere(0.145, 26, 20), glowMat('#38bdf8', 0.85), 0, 0.82, 0.36);
+  bellyLight.scale.z = 0.55;
+  g.add(bellyRing, bellyLight);
+  // Botõezinhos do peito
+  const buttonColors = ['#f87171', '#fde047', '#4ade80'];
+  buttonColors.forEach((c, i) => {
+    g.add(blob(0.038, glowMat(c, 0.7), -0.13 + i * 0.13, 1.08, 0.36, 1, 1, 0.6));
+  });
+  // Pescoço/colcolarinho
+  const collar = mesh(torus(0.2, 0.06), accent, 0, 1.3, 0);
+  collar.rotation.x = Math.PI / 2;
+  g.add(collar);
+  const head = shadowed(mesh(sphere(0.34, 36, 28), bodyMat, 0, 1.54, 0));
   g.add(head);
-  const visor = mesh(sphere(0.27, 20, 16), mat('#0f172a', 0.25), 0, 1.54, 0.14);
+  // Faixa no topo da cabeça
+  const headStripe = mesh(torus(0.335, 0.035), accent, 0, 1.62, 0);
+  headStripe.rotation.x = Math.PI / 2.15;
+  g.add(headStripe);
+  const visor = mesh(sphere(0.27, 32, 24), mat('#0f172a', 0.22), 0, 1.56, 0.14);
   visor.scale.set(1, 0.72, 0.72);
   g.add(visor);
+  // Olhos-pílula brilhantes + boquinha de luz + bochechas holográficas
   for (const side of [-1, 1] as const) {
-    const eyeDot = mesh(sphere(0.055, 12, 10), new THREE.MeshStandardMaterial({
-      color: '#a5f3fc', emissive: '#22d3ee', emissiveIntensity: 1.6,
-    }), side * 0.12, 1.58, 0.36);
+    const eyeDot = mesh(capsule(0.045, 0.055), glowMat('#67e8f9', 1.5), side * 0.12, 1.6, 0.37);
     g.add(eyeDot);
-    const ear = mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.1, 14), accent, side * 0.36, 1.52, 0);
+    g.add(blob(0.016, mat('#ffffff', 0.2), side * 0.12 + 0.018, 1.65, 0.415));
+    g.add(blob(0.05, glowMat('#f9a8d4', 0.45), side * 0.21, 1.47, 0.31, 1, 0.65, 0.4));
+  }
+  const mouthLight = mesh(torus(0.055, 0.016, Math.PI), glowMat('#67e8f9', 1.2), 0, 1.47, 0.385);
+  mouthLight.rotation.z = Math.PI;
+  g.add(mouthLight);
+  for (const side of [-1, 1] as const) {
+    // Orelha-disco com miolo
+    const ear = shadowed(mesh(cylinder(0.1, 0.1, 0.1), accent, side * 0.36, 1.54, 0));
     ear.rotation.z = Math.PI / 2;
-    g.add(ear);
+    const earCore = blob(0.05, glowMat('#7dd3fc', 0.8), side * 0.42, 1.54, 0, 0.6, 1, 1);
+    g.add(ear, earCore);
+    // Braço articulado: Game.tsx anima rotation.z do 'armR' (acenando)
     const arm = new THREE.Group();
-    arm.position.set(side * 0.42, 1.05, 0);
+    arm.position.set(side * 0.42, 1.08, 0);
     arm.name = side < 0 ? 'armL' : 'armR';
-    const limb = mesh(capsule(0.08, 0.3), bodyMat, 0, -0.22, 0);
-    const hand = mesh(sphere(0.11, 14, 12), accent, 0, -0.46, 0);
-    arm.add(limb, hand);
+    const shoulder = shadowed(blob(0.115, accent, 0, 0, 0));
+    const limb = shadowed(mesh(capsule(0.078, 0.28), bodyMat, 0, -0.22, 0));
+    const cuff = mesh(torus(0.082, 0.028), accent, 0, -0.4, 0);
+    cuff.rotation.x = Math.PI / 2;
+    const hand = shadowed(blob(0.11, accent, 0, -0.52, 0, 1, 1.08, 1));
+    arm.add(shoulder, limb, cuff, hand);
+    for (const dz of [-0.05, 0.05]) {
+      const finger = mesh(capsule(0.028, 0.06), accent, 0, -0.64, dz);
+      finger.rotation.x = dz > 0 ? 0.25 : -0.25;
+      arm.add(finger);
+    }
     arm.rotation.z = side * 0.4;
     g.add(arm);
   }
-  const antenna = mesh(capsule(0.025, 0.24), accent, 0, 1.98, 0);
-  const antennaBall = mesh(sphere(0.07, 12, 10), new THREE.MeshStandardMaterial({
-    color: '#fde047', emissive: '#eab308', emissiveIntensity: 1.2,
-  }), 0, 2.16, 0);
+  // Antena com bolinha brilhante e halo — 'antennaBall' pulsa no Game.tsx
+  const antenna = mesh(capsule(0.025, 0.24), accent, 0, 2.0, 0);
+  const antennaBall = mesh(sphere(0.075, 24, 18), glowMat('#fde047', 1.15), 0, 2.18, 0);
   antennaBall.name = 'antennaBall';
-  g.add(antenna, antennaBall);
-  const base = mesh(new THREE.CylinderGeometry(0.3, 0.42, 0.22, 18), accent, 0, 0.32, 0);
+  const halo = mesh(torus(0.13, 0.016), glowMat('#fde047', 0.7), 0, 2.18, 0);
+  halo.rotation.x = Math.PI / 2.6;
+  g.add(antenna, antennaBall, halo);
+  // Base flutuante em lathe + anel de propulsão + luzinhas
+  const base = shadowed(mesh(lathe([
+    [0.02, -0.12], [0.3, -0.12], [0.44, -0.04], [0.46, 0.05], [0.36, 0.13], [0.2, 0.17],
+  ]), accent, 0, 0.34, 0));
   g.add(base);
+  const thrust = mesh(torus(0.3, 0.04), glowMat('#38bdf8', 0.9), 0, 0.23, 0);
+  thrust.rotation.x = Math.PI / 2;
+  g.add(thrust);
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2 + 0.5;
+    g.add(blob(0.035, glowMat('#bae6fd', 0.9), Math.cos(a) * 0.42, 0.36, Math.sin(a) * 0.42));
+  }
   return g;
 }
 
+// ---------------------------------------------------------------- coletáveis
 export function makeCoinBanana(): THREE.Group {
   const g = new THREE.Group();
-  const b = mesh(bananaBodyGeometry(0.34), new THREE.MeshStandardMaterial({
-    color: '#ffd23f', roughness: 0.35, emissive: '#b45309', emissiveIntensity: 0.25,
-  }));
+  // Geometria e material compartilhados: moeda é o item mais repetido da fase.
+  const b = mesh(bananaBodyGeometry(0.34), glowMat('#ffd23f', 0.22));
   g.add(b);
-  const stem = mesh(capsule(0.03, 0.07), mat('#65a30d', 0.7), -0.05, 0.28, 0);
+  g.add(bananaGrooves(0.34, 0.1, '#f5b301', 0.008));
+  const stem = mesh(capsule(0.03, 0.07), mat('#65a30d', 0.65), -0.05, 0.28, 0);
   stem.rotation.z = -0.5;
-  g.add(stem);
+  g.add(stem, blob(0.028, mat('#84cc16', 0.6), -0.085, 0.33, 0));
+  // Brilhinho de coletável
+  const sparkle = mesh(cached('octa', () => new THREE.OctahedronGeometry(0.045)),
+    glowMat('#fff7d6', 0.9), 0.16, 0.18, 0.12);
+  sparkle.scale.y = 1.7;
+  g.add(sparkle);
   return g;
 }
 
 export function makeCrate(gift: string): THREE.Group {
   const g = new THREE.Group();
-  const color = ({ heart: '#f472b6', star: '#fde047', wings: '#7dd3fc', magnet: '#f87171', triple: '#fb923c', shield: '#34d399' } as Record<string,string>)[gift] ?? '#fbbf24';
-  const bodyMesh = mesh(box(0.85, 0.85, 0.85), mat(color, 0.55));
-  bodyMesh.castShadow = true;
+  const color = ({ heart: '#f472b6', star: '#fde047', wings: '#7dd3fc', magnet: '#f87171', triple: '#fb923c', shield: '#34d399' } as Record<string, string>)[gift] ?? '#fbbf24';
+  const wood = mat('#92400e', 0.72);
+  const bodyMesh = shadowed(mesh(roundedBox(0.85, 0.85, 0.85, 0.13), mat(color, 0.52)));
   g.add(bodyMesh);
-  const frame = mesh(box(0.92, 0.16, 0.92), mat('#92400e', 0.7), 0, 0.36, 0);
-  const frame2 = mesh(box(0.92, 0.16, 0.92), mat('#92400e', 0.7), 0, -0.36, 0);
-  g.add(frame, frame2);
-  const emblem = mesh(bananaBodyGeometry(0.42), mat('#fff7e0', 0.5), 0, 0.02, 0.46);
-  g.add(emblem);
+  // Cintas de madeira arredondadas (topo/base) + postes nos cantos
+  for (const fy of [0.35, -0.35]) {
+    g.add(shadowed(mesh(roundedBox(0.92, 0.17, 0.92, 0.07), wood, 0, fy, 0)));
+  }
+  for (const cx of [-0.4, 0.4]) {
+    for (const cz of [-0.4, 0.4]) {
+      g.add(mesh(capsule(0.055, 0.62), wood, cx, 0, cz));
+    }
+  }
+  // Fita do presente cruzando a tampa
+  const ribbon = mat('#fff7e0', 0.6);
+  g.add(mesh(roundedBox(0.2, 0.06, 0.88, 0.03), ribbon, 0, 0.45, 0));
+  g.add(mesh(roundedBox(0.88, 0.06, 0.2, 0.03), ribbon, 0, 0.45, 0));
+  // Emblema banana sobre medalhão, com rebites nos cantos da frente
+  const medallion = mesh(cylinder(0.3, 0.3, 0.05), mat('#fff7e0', 0.55), 0, 0.02, 0.43);
+  medallion.rotation.x = Math.PI / 2;
+  const medallionRing = mesh(torus(0.3, 0.028), wood, 0, 0.02, 0.46);
+  const emblem = mesh(bananaBodyGeometry(0.36), mat('#f59e0b', 0.5), 0, 0.02, 0.47);
+  g.add(medallion, medallionRing, emblem);
+  for (const rx of [-0.33, 0.33]) {
+    for (const ry of [-0.33, 0.33]) {
+      g.add(blob(0.035, mat('#fde047', 0.4), rx, ry, 0.44, 1, 1, 0.6));
+    }
+  }
   return g;
 }
 
 export function makeSpring(): THREE.Group {
   const g = new THREE.Group();
-  const base = mesh(new THREE.CylinderGeometry(0.42, 0.5, 0.18, 18), mat('#64748b', 0.5), 0, 0.09, 0);
-  const pad = mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.16, 18), mat('#ef4444', 0.45), 0, 0.34, 0);
+  // Base em lathe com borda suave
+  const base = shadowed(mesh(lathe([
+    [0.02, 0], [0.44, 0], [0.52, 0.06], [0.5, 0.14], [0.38, 0.2], [0.2, 0.22],
+  ]), mat('#64748b', 0.48), 0, 0, 0));
+  g.add(base);
+  // Mola em hélice de verdade (tubo) entre base e almofada
+  const helixPts: THREE.Vector3[] = [];
+  for (let i = 0; i <= 40; i++) {
+    const t = i / 40;
+    const a = t * Math.PI * 6;
+    helixPts.push(new THREE.Vector3(Math.cos(a) * 0.27, 0.14 + t * 0.16, Math.sin(a) * 0.27));
+  }
+  const coil = mesh(tube(helixPts, 0.035, 72, 10), mat('#94a3b8', 0.38));
+  g.add(coil);
+  // Almofada vermelha arredondada — 'pad' desce no squash (base y=0.34)
+  const pad = shadowed(mesh(lathe([
+    [0.02, -0.09], [0.34, -0.09], [0.46, -0.04], [0.48, 0.03], [0.4, 0.1], [0.2, 0.13], [0.02, 0.13],
+  ]), mat('#ef4444', 0.44), 0, 0.34, 0));
   pad.name = 'pad';
-  const ring = mesh(new THREE.TorusGeometry(0.3, 0.05, 8, 20), mat('#facc15', 0.4), 0, 0.24, 0);
-  ring.rotation.x = Math.PI / 2;
-  g.add(base, pad, ring);
+  g.add(pad);
+  const padRing = mesh(torus(0.3, 0.035), mat('#ffffff', 0.55), 0, 0.45, 0);
+  padRing.rotation.x = Math.PI / 2;
+  padRing.scale.set(1, 1, 0.55);
+  const padCenter = blob(0.11, mat('#facc15', 0.45), 0, 0.46, 0, 1, 0.45, 1);
+  g.add(padRing, padCenter);
   return g;
 }
 
 export function makeFlag(accent: string): THREE.Group {
   const g = new THREE.Group();
-  const pole = mesh(new THREE.CylinderGeometry(0.05, 0.05, 3.4, 10), mat('#e2e8f0', 0.4), 0, 1.7, 0);
-  const ball = mesh(sphere(0.12, 14, 12), mat('#ffd23f', 0.35), 0, 3.48, 0);
+  // Basezinha + mastro com anéis + bolinha dourada
+  const base = shadowed(mesh(lathe([
+    [0.02, 0], [0.3, 0], [0.34, 0.07], [0.2, 0.16], [0.09, 0.2],
+  ]), mat('#94a3b8', 0.45), 0, 0, 0));
+  const pole = shadowed(mesh(cylinder(0.045, 0.055, 3.4, 20), mat('#e2e8f0', 0.38), 0, 1.7, 0));
+  g.add(base, pole);
+  for (const ry of [0.5, 3.28]) {
+    const ring = mesh(torus(0.065, 0.02), mat('#facc15', 0.4), 0, ry, 0);
+    ring.rotation.x = Math.PI / 2;
+    g.add(ring);
+  }
+  const ball = shadowed(mesh(sphere(0.12, 26, 20), mat('#ffd23f', 0.32), 0, 3.5, 0));
+  g.add(ball, blob(0.035, mat('#fff7d6', 0.3), -0.04, 3.57, 0.09));
+  // Bandeira ondulada extrudada com bevel — material EXCLUSIVO (fora do
+  // cache): o checkpoint pinta a 'flag' de verde sem afetar as outras.
   const flagShape = new THREE.Shape();
-  flagShape.moveTo(0, 0); flagShape.lineTo(1.25, -0.32); flagShape.lineTo(0, -0.68); flagShape.closePath();
-  const flag = mesh(new THREE.ExtrudeGeometry(flagShape, { depth: 0.05, bevelEnabled: false }), mat(accent, 0.6), 0.05, 3.3, 0);
+  flagShape.moveTo(0, 0);
+  flagShape.bezierCurveTo(0.42, 0.1, 0.85, -0.12, 1.28, -0.3);
+  flagShape.bezierCurveTo(0.85, -0.42, 0.42, -0.58, 0, -0.68);
+  flagShape.closePath();
+  const flagGeo = cached('flagGeo', () => new THREE.ExtrudeGeometry(flagShape, {
+    depth: 0.045, bevelEnabled: true, bevelThickness: 0.02, bevelSize: 0.018,
+    bevelSegments: 3, curveSegments: 24,
+  }));
+  const flag = shadowed(mesh(flagGeo, new THREE.MeshStandardMaterial({
+    color: accent, roughness: 0.58, metalness: 0, envMapIntensity: 0.5, side: THREE.DoubleSide,
+  }), 0.05, 3.32, -0.02));
   flag.name = 'flag';
-  g.add(pole, ball, flag);
+  g.add(flag);
+  // Emblema banana costurado na bandeira
+  const emblem = mesh(bananaBodyGeometry(0.3), mat('#fff7e0', 0.55), 0.42, 2.98, 0.06);
+  g.add(emblem);
   return g;
 }
 
 /** Porta de madeira com arco — entrada da sala secreta. */
 export function makeDoor(accent: string): THREE.Group {
   const g = new THREE.Group();
-  const frame = mesh(box(1.5, 2.5, 0.28), mat('#92400e', 0.75), 0, 1.25, -0.55);
-  const arch = mesh(new THREE.CylinderGeometry(0.75, 0.75, 0.28, 20, 1, false, 0, Math.PI), mat('#92400e', 0.75), 0, 2.5, -0.55);
-  arch.rotation.x = Math.PI / 2; arch.rotation.z = Math.PI / 2;
-  const panel = mesh(box(1.18, 2.24, 0.16), mat('#b45309', 0.7), 0, 1.12, -0.42);
-  panel.name = 'panel';
-  const glow = mesh(box(1.3, 2.36, 0.06), new THREE.MeshStandardMaterial({
+  const woodDark = mat('#92400e', 0.74);
+  const wood = mat('#b45309', 0.68);
+  // Brilho da fresta atrás da porta (cantos redondos, sem box cru)
+  const glow = mesh(roundedBox(1.34, 2.42, 0.08, 0.16), new THREE.MeshStandardMaterial({
     color: accent, emissive: accent, emissiveIntensity: 0.55, transparent: true, opacity: 0.5,
-  }), 0, 1.18, -0.62);
-  const knob = mesh(sphere(0.09, 12, 10), mat('#fde047', 0.35), 0.42, 1.12, -0.28);
-  const sign = mesh(bananaBodyGeometry(0.4), mat('#fff7e0', 0.5), 0, 1.95, -0.3);
-  g.add(glow, frame, arch, panel, knob, sign);
+    roughness: 0.6, metalness: 0,
+  }), 0, 1.2, -0.64);
+  const frame = shadowed(mesh(roundedBox(1.52, 2.52, 0.3, 0.14), woodDark, 0, 1.26, -0.55));
+  g.add(glow, frame);
+  // Arco superior: meio-torus grosso + bolinhas nas pontas
+  const arch = shadowed(mesh(torus(0.72, 0.16, Math.PI), woodDark, 0, 2.5, -0.5));
+  g.add(arch);
+  for (const side of [-1, 1] as const) {
+    g.add(blob(0.15, woodDark, side * 0.72, 2.48, -0.5));
+    // Coluninha lateral com capitel
+    const column = shadowed(mesh(capsule(0.11, 2.1), woodDark, side * 0.72, 1.24, -0.44));
+    const capital = blob(0.16, wood, side * 0.72, 2.32, -0.44, 1, 0.7, 1);
+    g.add(column, capital);
+  }
+  g.add(blob(0.13, mat('#fde047', 0.4), 0, 3.24, -0.5)); // chave do arco
+  // Painel com tábuas verticais — 'panel' balança rotation.y no Game.tsx
+  const panel = shadowed(mesh(roundedBox(1.18, 2.26, 0.16, 0.09), wood, 0, 1.13, -0.42));
+  panel.name = 'panel';
+  g.add(panel);
+  for (const gx of [-0.3, 0, 0.3]) {
+    const groove = mesh(capsule(0.02, 1.95), mat('#7c2d12', 0.75), gx, 1.13, -0.33);
+    groove.scale.z = 0.5;
+    g.add(groove);
+  }
+  // Travessas horizontais com rebites
+  for (const ty of [0.42, 1.84]) {
+    g.add(mesh(roundedBox(1.06, 0.17, 0.07, 0.035), woodDark, 0, ty, -0.32));
+    for (const rx of [-0.42, 0, 0.42]) {
+      g.add(blob(0.032, mat('#fde047', 0.4), rx, ty, -0.28, 1, 1, 0.6));
+    }
+  }
+  // Maçaneta com espelho + dobradiças
+  const knobPlate = mesh(cylinder(0.1, 0.1, 0.045), mat('#f59e0b', 0.4), 0.42, 1.13, -0.31);
+  knobPlate.rotation.x = Math.PI / 2;
+  const knob = shadowed(mesh(sphere(0.09, 24, 18), mat('#fde047', 0.32), 0.42, 1.13, -0.24));
+  g.add(knobPlate, knob, blob(0.026, mat('#fff7d6', 0.3), 0.39, 1.18, -0.17));
+  for (const hy of [0.7, 1.6]) {
+    const hinge = mesh(capsule(0.045, 0.16), mat('#78350f', 0.6), -0.56, hy, -0.33);
+    g.add(hinge);
+  }
+  // Placa banana sobre medalhão + degrau de entrada
+  const medallion = mesh(cylinder(0.27, 0.27, 0.05), mat('#fff7e0', 0.55), 0, 1.98, -0.33);
+  medallion.rotation.x = Math.PI / 2;
+  const sign = mesh(bananaBodyGeometry(0.34), mat('#f59e0b', 0.5), 0, 1.98, -0.29);
+  const step = shadowed(mesh(roundedBox(1.5, 0.14, 0.55, 0.06), mat('#a8a29e', 0.8), 0, 0.07, -0.18));
+  g.add(medallion, sign, step);
   return g;
 }

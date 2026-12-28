@@ -2,11 +2,12 @@
 // Plataforma 3D lateral estilo console: fases longas, portas para salas
 // secretas, superpoderes, robô lunar com pedra-papel-tesoura.
 // Celular (toque multitoque, retrato e paisagem) e computador (teclado,
-// mouse e controle). Leve: DPR adaptativo, sombras só nos personagens,
-// instancing no cenário e culling por distância.
+// mouse e controle). Leve: DPR e shadow map adaptativos, PCFSoft com
+// snap por texel, instancing no cenário e culling por distância.
 
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { buildCourse, buildInteriorCourse, buildMoonCourse, type Course } from './courses';
 import {
   newPlayer, stepPlayer, stepSolids, isStomp, touchFromPointers,
@@ -39,6 +40,7 @@ interface EnemyRt {
   rig: MonsterRig; x: number; y: number; baseY: number; dir: number;
   minX: number; maxX: number; hp: number; alive: boolean; kind: number;
   fly: boolean; hop: boolean; phase: number; boss: boolean; radius: number; flash: number;
+  blob: THREE.Mesh;
 }
 interface Hud {
   hearts: number; bananas: number; score: number; level: number; levelName: string;
@@ -49,6 +51,143 @@ interface Hud {
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const damp = (cur: number, target: number, rate: number, dt: number) =>
   cur + (target - cur) * (1 - Math.exp(-rate * dt));
+
+// ---------------------------------------------------------------------------
+// Polish de luz/sombra/detalhe: os props nascem em characters.ts, mas são
+// instanciados aqui — então o acabamento (curvas, cast/receive, contato com
+// o chão) é aplicado neste arquivo, sem tocar em gameplay.
+// ---------------------------------------------------------------------------
+
+/** Shadow map maior quando o aparelho aguenta; o loop de FPS rebaixa se cair. */
+function pickShadowSize(): number {
+  const cores = navigator.hardwareConcurrency || 4;
+  const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8;
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  if (cores <= 4 || mem <= 3) return 1024;
+  if (coarse && cores < 8) return 1536;
+  return 2048;
+}
+
+let blobTexture: THREE.CanvasTexture | null = null;
+const blobGeo = new THREE.PlaneGeometry(1, 1);
+/** Sombra de contato macia (gradiente radial) deitada sobre o topo do chão. */
+function makeContactShadow(w: number, d: number, opacity = 0.48): THREE.Mesh {
+  if (!blobTexture) {
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const ctx = c.getContext('2d')!;
+    const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+    g.addColorStop(0, 'rgba(20,16,8,0.85)');
+    g.addColorStop(0.55, 'rgba(20,16,8,0.45)');
+    g.addColorStop(1, 'rgba(20,16,8,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 128);
+    blobTexture = new THREE.CanvasTexture(c);
+  }
+  const m = new THREE.Mesh(blobGeo, new THREE.MeshBasicMaterial({
+    map: blobTexture, transparent: true, opacity, depthWrite: false, fog: false,
+  }));
+  m.rotation.x = -Math.PI / 2;
+  m.scale.set(w, d, 1);
+  m.renderOrder = 2;
+  m.raycast = () => undefined;
+  return m;
+}
+
+/** Troca primitivas duras por versões arredondadas / com mais segmentos. */
+const roundedCache = new WeakMap<THREE.BufferGeometry, THREE.BufferGeometry>();
+function roundGeometry(geo: THREE.BufferGeometry): THREE.BufferGeometry {
+  const hit = roundedCache.get(geo);
+  if (hit) return hit;
+  let next: THREE.BufferGeometry | null = null;
+  if (geo instanceof THREE.BoxGeometry) {
+    const { width, height, depth } = geo.parameters;
+    const r = Math.min(0.1, Math.min(width, height, depth) * 0.34);
+    if (r >= 0.015) next = new RoundedBoxGeometry(width, height, depth, 3, r);
+  } else if (geo instanceof THREE.SphereGeometry) {
+    const q = geo.parameters;
+    if (q.widthSegments >= 24 && q.heightSegments >= 18) return geo;
+    next = new THREE.SphereGeometry(q.radius, Math.max(24, q.widthSegments),
+      Math.max(18, q.heightSegments), q.phiStart, q.phiLength, q.thetaStart, q.thetaLength);
+  } else if (geo instanceof THREE.CylinderGeometry) { // inclui ConeGeometry
+    const q = geo.parameters;
+    if (q.radialSegments >= 28) return geo;
+    next = new THREE.CylinderGeometry(q.radiusTop, q.radiusBottom, q.height,
+      Math.max(28, q.radialSegments), q.heightSegments, q.openEnded, q.thetaStart, q.thetaLength);
+  } else if (geo instanceof THREE.TorusGeometry) {
+    const q = geo.parameters;
+    if (q.radialSegments >= 14 && q.tubularSegments >= 36) return geo;
+    next = new THREE.TorusGeometry(q.radius, q.tube, Math.max(14, q.radialSegments),
+      Math.max(36, q.tubularSegments), q.arc);
+  } else if (geo instanceof THREE.CapsuleGeometry) {
+    const q = geo.parameters;
+    if (q.capSegments >= 8 && q.radialSegments >= 20) return geo;
+    next = new THREE.CapsuleGeometry(q.radius, q.height,
+      Math.max(8, q.capSegments), Math.max(20, q.radialSegments));
+  }
+  if (!next) return geo;
+  roundedCache.set(geo, next);
+  return next;
+}
+
+/** Curvas + cast/receive em todo o prop (fantasmas translúcidos não projetam). */
+function polishProp(root: THREE.Object3D, cast = true, receive = true) {
+  root.traverse((o) => {
+    if (!(o instanceof THREE.Mesh)) return;
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    const ghost = mats.some((m) => m.transparent && m.opacity < 0.75);
+    o.geometry = roundGeometry(o.geometry);
+    o.castShadow = cast && !ghost;
+    o.receiveShadow = receive && !ghost;
+  });
+}
+
+const detailMats = new Map<string, THREE.MeshStandardMaterial>();
+function detailMat(color: string, rough = 0.55, emissive = 0): THREE.MeshStandardMaterial {
+  const key = `${color}|${rough}|${emissive}`;
+  let m = detailMats.get(key);
+  if (!m) {
+    m = new THREE.MeshStandardMaterial({
+      color, roughness: rough, metalness: 0.05,
+      emissive: color, emissiveIntensity: emissive,
+    });
+    detailMats.set(key, m);
+  }
+  return m;
+}
+function detailMesh(geo: THREE.BufferGeometry, color: string, x: number, y: number, z: number,
+  rough = 0.55, emissive = 0): THREE.Mesh {
+  const m = new THREE.Mesh(geo, detailMat(color, rough, emissive));
+  m.position.set(x, y, z);
+  m.castShadow = true;
+  m.receiveShadow = true;
+  return m;
+}
+
+/** Detalhes arredondados extras nos props instanciados aqui. */
+function decorateDoor(g: THREE.Group, accent: string) {
+  const step = detailMesh(new RoundedBoxGeometry(1.78, 0.16, 0.9, 3, 0.07), '#a8a29e', 0, 0.08, -0.14, 0.85);
+  g.add(step);
+  for (const side of [-1, 1]) { // lanterninhas acesas dos dois lados do arco
+    g.add(detailMesh(new THREE.CapsuleGeometry(0.035, 0.42, 6, 14), '#57534e', side * 0.88, 1.92, -0.32, 0.6));
+    const orb = detailMesh(new THREE.SphereGeometry(0.1, 20, 16), accent, side * 0.88, 2.24, -0.32, 0.35, 0.85);
+    orb.castShadow = false;
+    g.add(orb);
+  }
+  const blob = makeContactShadow(2.5, 1.25, 0.42);
+  blob.position.set(0, 0.035, 0.02);
+  g.add(blob);
+}
+function decorateSpring(g: THREE.Group) {
+  const blob = makeContactShadow(1.3, 1.0, 0.45);
+  blob.position.set(0, 0.035, 0.06);
+  g.add(blob);
+}
+function decorateFlag(g: THREE.Group) {
+  const blob = makeContactShadow(1.05, 0.85, 0.4);
+  blob.position.set(0, 0.035, 0.04);
+  g.add(blob);
+}
 
 export default function Game() {
   const mountRef = useRef<HTMLDivElement>(null);
@@ -460,32 +599,53 @@ class Engine {
   private boss: EnemyRt | null = null;
   private disposed = false;
   private sunLight: THREE.DirectionalLight;
+  private hemiLight: THREE.HemisphereLight;
+  private rimLight: THREE.DirectionalLight;
+  private fillLight: THREE.DirectionalLight;
+  private shadowSize: number;
+  private sunFocus = { x: 4, y: 3 };
+  private heroBlob: THREE.Mesh;
 
   constructor(private mount: HTMLDivElement, private hooks: EngineHooks) {
     this.pixelRatio = Math.min(window.devicePixelRatio || 1, 1.75);
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 1.1;
     mount.appendChild(this.renderer.domElement);
     this.camera = new THREE.PerspectiveCamera(42, 1, 0.1, 400);
     this.scene.fog = new THREE.Fog(0xbfeaff, 42, 130);
 
-    const hemi = new THREE.HemisphereLight(0xd6f0ff, 0x3f6212, 1.05);
-    this.scene.add(hemi);
-    this.sunLight = new THREE.DirectionalLight(0xfff2cc, 2.4);
+    // Céu azulado por cima, rebote quente do chão por baixo.
+    this.hemiLight = new THREE.HemisphereLight(0xd8f3ff, 0x8a6a42, 0.82);
+    this.scene.add(this.hemiLight);
+    this.sunLight = new THREE.DirectionalLight(0xffe9bd, 2.65);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(1024, 1024);
+    this.shadowSize = pickShadowSize();
+    this.sunLight.shadow.mapSize.set(this.shadowSize, this.shadowSize);
+    // Frustum justo em volta do jogador = texel menor = sombra mais nítida.
     const sc = this.sunLight.shadow.camera;
-    sc.left = -16; sc.right = 16; sc.top = 14; sc.bottom = -6; sc.far = 60;
-    this.sunLight.shadow.bias = -0.0006;
+    sc.left = -13; sc.right = 13; sc.top = 12; sc.bottom = -7;
+    sc.near = 1; sc.far = 46;
+    sc.updateProjectionMatrix();
+    this.sunLight.shadow.bias = -0.00018;
+    this.sunLight.shadow.normalBias = 0.035; // mata acne nas curvas sem peter-panning
+    this.sunLight.shadow.radius = 2;
     this.scene.add(this.sunLight, this.sunLight.target);
+    // Rim atrás (separa o personagem do fundo) + fill quente da frente.
+    this.rimLight = new THREE.DirectionalLight(0xbfe6ff, 0.55);
+    this.fillLight = new THREE.DirectionalLight(0xffe2b8, 0.3);
+    this.scene.add(this.rimLight, this.rimLight.target, this.fillLight, this.fillLight.target);
 
     const skin = hooks.skin();
     this.hero = makeHero(skin.body, skin.accent);
+    polishProp(this.hero.group);
     this.scene.add(this.hero.group);
+    this.heroBlob = makeContactShadow(1.18, 0.88, 0.5);
+    this.scene.add(this.heroBlob);
     this.makeParticles();
     this.resize();
     window.addEventListener('resize', this.resize);
@@ -529,6 +689,7 @@ class Engine {
     const old = this.hero.group;
     this.scene.remove(old);
     this.hero = makeHero(skin.body, skin.accent);
+    polishProp(this.hero.group);
     this.hero.group.position.copy(old.position);
     this.scene.add(this.hero.group);
   }
@@ -562,7 +723,7 @@ class Engine {
         }
       });
     }
-    for (const e of this.enemies) this.scene.remove(e.rig.group);
+    for (const e of this.enemies) { this.scene.remove(e.rig.group); this.scene.remove(e.blob); }
     for (const c of this.coins) this.scene.remove(c.mesh);
     for (const c of this.crates) this.scene.remove(c.mesh);
     for (const s of this.springs) this.scene.remove(s.mesh);
@@ -577,35 +738,42 @@ class Engine {
     this.world = buildWorld(course);
     this.scene.add(this.world.group);
     (this.scene.fog as THREE.Fog).color.set(course.theme.skyBottom);
+    this.applyMoodLighting(course);
 
     this.enemies = course.enemies.map((s, i) => {
       const kind = s.kind % 12;
       const rig = makeMonster(kind, 0.92);
+      polishProp(rig.group);
       rig.group.position.set(s.x, s.y, 0);
       this.scene.add(rig.group);
+      const blob = makeContactShadow(1.3, 0.95, 0.42);
+      this.scene.add(blob);
       return {
         rig, x: s.x, y: s.y, baseY: s.y, dir: i % 2 ? 1 : -1,
         minX: s.x - s.patrol, maxX: s.x + s.patrol,
         hp: kind >= 9 ? 3 : kind >= 5 ? 2 : 1, alive: true, kind,
-        fly: !!s.fly, hop: !!s.hop, phase: i * 1.7, boss: false, radius: 0.55, flash: 0,
+        fly: !!s.fly, hop: !!s.hop, phase: i * 1.7, boss: false, radius: 0.55, flash: 0, blob,
       };
     });
     this.boss = null;
     if (course.boss) {
       const rig = makeMonster(course.boss.kind, course.boss.scale);
+      polishProp(rig.group);
       rig.group.position.set(course.boss.x, course.boss.y, 0);
       this.scene.add(rig.group);
+      const blob = makeContactShadow(1.3 * course.boss.scale, 0.95 * course.boss.scale, 0.46);
+      this.scene.add(blob);
       this.boss = {
         rig, x: course.boss.x, y: course.boss.y, baseY: course.boss.y, dir: -1,
         minX: course.boss.x - 7, maxX: course.goal.x - 1.6,
         hp: course.boss.hp, alive: true, kind: course.boss.kind,
         fly: course.boss.kind === 7, hop: false, phase: 0, boss: true,
-        radius: 0.62 * course.boss.scale, flash: 0,
+        radius: 0.62 * course.boss.scale, flash: 0, blob,
       };
       this.enemies.push(this.boss);
       // Barreira do chefão protegendo o abacaxi
       this.barrier = new THREE.Mesh(
-        new THREE.BoxGeometry(0.35, 5.5, 3.4),
+        new RoundedBoxGeometry(0.35, 5.5, 3.4, 3, 0.12),
         new THREE.MeshStandardMaterial({ color: '#ef4444', transparent: true, opacity: 0.35, emissive: '#ef4444', emissiveIntensity: 0.5 }),
       );
       this.barrier.position.set(course.goal.x - 1.7, course.goal.y + 2.4, 0);
@@ -614,42 +782,54 @@ class Engine {
 
     this.coins = course.coins.map((c) => {
       const mesh = makeCoinBanana();
+      polishProp(mesh, false, false); // flutuante e pequeno: sem sombra própria
       mesh.position.set(c.x, c.y, 0);
       this.scene.add(mesh);
       return { mesh, x: c.x, y: c.y, taken: false };
     });
     this.crates = course.crates.map((c) => {
       const mesh = makeCrate(c.gift);
+      polishProp(mesh);
       mesh.position.set(c.x, c.y, 0);
       this.scene.add(mesh);
       return { mesh, x: c.x, y: c.y, gift: c.gift, opened: false, bounce: 0 };
     });
     this.springs = course.springs.map((s) => {
       const mesh = makeSpring();
+      polishProp(mesh);
+      decorateSpring(mesh);
       mesh.position.set(s.x, s.y, 0);
       this.scene.add(mesh);
       return { mesh, x: s.x, y: s.y, squash: 0 };
     });
     this.doors = course.doors.map((d) => {
       const mesh = makeDoor(course.theme.accent);
+      polishProp(mesh);
+      decorateDoor(mesh, course.theme.accent);
       mesh.position.set(d.x, d.y, 0);
       this.scene.add(mesh);
       return { mesh, x: d.x, y: d.y };
     });
     this.pineapple = makePineapple();
+    polishProp(this.pineapple);
     this.pineapple.position.set(course.goal.x, course.goal.y, 0);
     this.scene.add(this.pineapple);
     const goalFlag = makeFlag(course.theme.accent);
+    polishProp(goalFlag);
+    decorateFlag(goalFlag);
     goalFlag.position.set(course.goal.x + 1.1, course.goal.y, -0.9);
     this.pineapple.add(new THREE.Group()); // mantém grupo
     this.scene.add(goalFlag);
     this.doors.push({ mesh: goalFlag, x: -9999, y: -9999 }); // limpa junto
     this.checkpointFlag = makeFlag('#94a3b8');
+    polishProp(this.checkpointFlag);
+    decorateFlag(this.checkpointFlag);
     this.checkpointFlag.position.set(course.checkpoint.x, course.checkpoint.y, -0.9);
     this.scene.add(this.checkpointFlag);
     this.robotMesh = null;
     if (course.robot) {
       this.robotMesh = makeRobot();
+      polishProp(this.robotMesh);
       this.robotMesh.position.set(course.robot.x, course.robot.y + 0.25, 0);
       this.scene.add(this.robotMesh);
     }
@@ -666,6 +846,7 @@ class Engine {
     this.iframes = 0;
     this.camX = start.x + 3;
     this.camY = start.y + 3;
+    this.sunFocus = { x: start.x, y: start.y + 1 };
     this.say(`${course.name} — ${course.subtitle}`, 2.6);
     this.audio.setMood(course.mood);
     if (resetRun) this.audio.startMusic(course.mood);
@@ -810,7 +991,9 @@ class Engine {
     this.fpsAcc += frameDt; this.fpsFrames++;
     if (this.fpsAcc >= 2) {
       const fps = this.fpsFrames / this.fpsAcc;
-      if (fps < 45 && this.pixelRatio > 1) {
+      if (fps < 45 && this.shadowSize > 1024) {
+        this.setShadowSize(this.shadowSize > 1536 ? 1536 : 1024);
+      } else if (fps < 45 && this.pixelRatio > 1) {
         this.pixelRatio = Math.max(1, this.pixelRatio - 0.35);
         this.renderer.setPixelRatio(this.pixelRatio);
         this.resize();
@@ -895,6 +1078,7 @@ class Engine {
       const angles = triple ? [-0.32, 0, 0.32] : [0];
       for (const a of angles) {
         const mesh = makeCoinBanana();
+        polishProp(mesh, false, false);
         mesh.scale.setScalar(1.5);
         mesh.position.set(this.player.x + this.player.facing * 0.55, this.player.y + 0.85, 0.2);
         this.scene.add(mesh);
@@ -1179,6 +1363,60 @@ class Engine {
     this.pushHud();
   }
 
+  private setShadowSize(size: number) {
+    this.shadowSize = size;
+    this.sunLight.shadow.mapSize.set(size, size);
+    if (this.sunLight.shadow.map) { // força realocar o alvo na nova resolução
+      this.sunLight.shadow.map.dispose();
+      this.sunLight.shadow.map = null;
+    }
+  }
+
+  /** Luz por clima da fase, tingida pelo tema (noite legível, tarde quente). */
+  private applyMoodLighting(course: Course) {
+    const presets = {
+      dia:   { sun: '#fff1cf', sunI: 2.65, sky: '#d8f3ff', ground: '#8a6a42', hemiI: 0.82, rim: '#bfe6ff', rimI: 0.55, fillI: 0.3,  exposure: 1.1,  fog: [42, 130] },
+      tarde: { sun: '#ffd9a8', sunI: 2.55, sky: '#ffe3c2', ground: '#6b4a2f', hemiI: 0.74, rim: '#ffb37a', rimI: 0.8,  fillI: 0.32, exposure: 1.08, fog: [40, 122] },
+      noite: { sun: '#cdd9ff', sunI: 1.7,  sky: '#93a7e8', ground: '#2e2a4a', hemiI: 0.64, rim: '#8fd8ff', rimI: 1.05, fillI: 0.26, exposure: 1.06, fog: [36, 112] },
+      chefe: { sun: '#ffb59a', sunI: 2.25, sky: '#f2b8a0', ground: '#4a2c22', hemiI: 0.68, rim: '#ff8a66', rimI: 0.95, fillI: 0.3,  exposure: 1.08, fog: [38, 116] },
+    } as const;
+    const q = presets[course.mood];
+    this.sunLight.color.set(q.sun).lerp(new THREE.Color(course.theme.sun), 0.35);
+    this.sunLight.intensity = q.sunI;
+    this.hemiLight.color.set(q.sky).lerp(new THREE.Color(course.theme.skyBottom), 0.22);
+    this.hemiLight.groundColor.set(q.ground);
+    this.hemiLight.intensity = q.hemiI;
+    this.rimLight.color.set(q.rim);
+    this.rimLight.intensity = q.rimI;
+    this.fillLight.intensity = q.fillI;
+    this.renderer.toneMappingExposure = q.exposure;
+    const fog = this.scene.fog as THREE.Fog;
+    fog.near = q.fog[0]; fog.far = q.fog[1];
+  }
+
+  /** Topo do chão mais alto sob (x, y) — âncora da sombra de contato. */
+  private groundBelow(x: number, y: number): number | null {
+    if (!this.course) return null;
+    let best: number | null = null;
+    for (const s of this.course.solids) {
+      if (Math.abs(x - s.x) <= s.w / 2 && s.y <= y + 0.12 && (best === null || s.y > best)) best = s.y;
+    }
+    return best;
+  }
+
+  private placeBlob(blob: THREE.Mesh, x: number, y: number, w: number, d: number, opacity: number) {
+    const ground = this.groundBelow(x, y);
+    const height = ground === null ? 99 : y - ground;
+    blob.visible = ground !== null && height < 7;
+    if (!blob.visible || ground === null) return;
+    const spread = clamp(1 + height * 0.13, 1, 1.9); // sobe = espalha e clareia
+    blob.scale.set(w * spread, d * spread, 1);
+    (blob.material as THREE.MeshBasicMaterial).opacity =
+      opacity * clamp(1 - height / 7.5, 0.18, 1);
+    // Sol vem de +x: a sombra de contato escorrega para -x conforme sobe.
+    blob.position.set(x - height * 0.14, ground + 0.04, 0.32);
+  }
+
   private animate(dt: number, menu: boolean) {
     const p = this.player;
     const t = this.time;
@@ -1211,6 +1449,13 @@ class Engine {
       this.burst(p.x - p.facing * 0.4, p.y + 0.1, '#ffffff', 1, 1.2);
     }
 
+    // Sombras de contato: leitura de pouso mesmo com a sombra real macia
+    this.placeBlob(this.heroBlob, p.x, p.y, 1.18, 0.88, 0.5);
+    for (const e of this.enemies) {
+      if (!e.alive || !e.rig.group.visible) { e.blob.visible = false; continue; }
+      const w = e.radius * 2.35;
+      this.placeBlob(e.blob, e.x, e.y, w, w * 0.72, e.boss ? 0.46 : 0.42);
+    }
     // Inimigos: membros, asas, cabeça
     for (const e of this.enemies) {
       if (!e.alive || !e.rig.group.visible) continue;
@@ -1307,6 +1552,7 @@ class Engine {
     const halfW = (visibleH * aspect) / 2;
     const courseLen = this.course?.length ?? 60;
     const cx = clamp(this.camX, halfW - 6.5, Math.max(halfW - 6.5, courseLen - halfW + 2));
+    const sc = this.sunLight.shadow.camera;
     this.shake = Math.max(0, this.shake - dt * 1.6);
     const shX = (Math.random() - 0.5) * this.shake * 0.5;
     const shY = (Math.random() - 0.5) * this.shake * 0.4;
@@ -1320,8 +1566,31 @@ class Engine {
       const fg = this.world.group.getObjectByName('foreground');
       if (fg) fg.position.x = cx * -0.12;
     }
-    this.sunLight.position.set(this.player.x + 7, this.player.y + 13, 9);
-    this.sunLight.target.position.set(this.player.x, this.player.y, 0);
+    // Sombra segue o jogador amortecida e com snap por texel no espaço da
+    // luz: o mapa desliza em passos de 1 texel, sem tremular (shimmer).
+    const focusX = screen === 'menu' ? cx : this.player.x + this.player.facing * 1.1;
+    const focusY = screen === 'menu' ? 2.4 : this.player.y + 1;
+    const rate = screen === 'menu' ? 2.2 : 7;
+    this.sunFocus.x = damp(this.sunFocus.x, focusX, rate, dt);
+    this.sunFocus.y = damp(this.sunFocus.y, focusY, rate, dt);
+    const offset = new THREE.Vector3(7.5, 13, 9);
+    const zAxis = offset.clone().normalize();
+    const xAxis = new THREE.Vector3(0, 1, 0).cross(zAxis).normalize();
+    const yAxis = zAxis.clone().cross(xAxis);
+    const center = new THREE.Vector3(this.sunFocus.x, this.sunFocus.y, 0);
+    const texel = (sc.right - sc.left) / this.shadowSize;
+    const snapped = xAxis.multiplyScalar(Math.round(center.dot(xAxis) / texel) * texel)
+      .add(yAxis.multiplyScalar(Math.round(center.dot(yAxis) / texel) * texel))
+      .add(zAxis.multiplyScalar(center.dot(zAxis)));
+    this.sunLight.position.copy(snapped).add(offset);
+    this.sunLight.target.position.copy(snapped);
+    this.sunLight.target.updateMatrixWorld();
+    this.rimLight.position.copy(snapped).add(new THREE.Vector3(-9, 6.5, -7));
+    this.rimLight.target.position.copy(snapped).y += 0.8;
+    this.rimLight.target.updateMatrixWorld();
+    this.fillLight.position.copy(snapped).add(new THREE.Vector3(-5, 3.5, 11));
+    this.fillLight.target.position.copy(snapped);
+    this.fillLight.target.updateMatrixWorld();
     this.renderer.render(this.scene, this.camera);
   }
 
