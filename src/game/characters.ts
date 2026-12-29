@@ -56,8 +56,6 @@ const sphere = (r: number, w = 28, h = 22) =>
   cached(`s|${r3(r)}|${w}|${h}`, () => new THREE.SphereGeometry(r, w, h));
 const capsule = (r: number, len: number) =>
   cached(`c|${r3(r)}|${r3(len)}`, () => new THREE.CapsuleGeometry(r, len, 8, 18));
-const cone = (r: number, h: number, seg = 20) =>
-  cached(`k|${r3(r)}|${r3(h)}|${seg}`, () => new THREE.ConeGeometry(r, h, seg));
 const cylinder = (rt: number, rb: number, h: number, seg = 24) =>
   cached(`y|${r3(rt)}|${r3(rb)}|${r3(h)}|${seg}`, () => new THREE.CylinderGeometry(rt, rb, h, seg));
 const torus = (r: number, tube: number, arc = Math.PI * 2) =>
@@ -217,58 +215,66 @@ export function makeHero(skinColor = '#ffd23f', accent = '#ef4444'): HeroRig {
   ridge.rotation.z = 0.3;
   ridge.scale.z = 0.6;
   body.add(ridge);
-  // Barriguinha creme discreta na parte baixa da frente
-  body.add(blob(0.2, mat('#fff7d6', 0.65), 0.02, -0.42, 0.24, 1.05, 0.95, 0.45));
+  // Barriguinha creme discreta na parte baixa da frente (sobre a faixa do
+  // crescente, que nesta altura fica à esquerda do centro)
+  body.add(blob(0.19, mat('#fff7d6', 0.65), -0.12, -0.42, 0.24, 1.05, 0.95, 0.45));
   // Ponta inferior marrom (o "umbigo" da banana)
   body.add(blob(0.055, mat('#92400e', 0.7), 0.3, -0.56, 0.05, 1, 0.8, 1));
-  // Talo com anel e ponta arredondada
+  // Talo com anel e ponta arredondada (levemente atrás, sem disputar o rosto)
   const stem = new THREE.Group();
-  stem.position.set(-0.12, 0.72, 0);
+  stem.position.set(-0.12, 0.72, -0.05);
   stem.rotation.z = -0.5;
   const stemBody = shadowed(mesh(capsule(0.065, 0.15), mat('#65a30d', 0.65), 0, 0.05, 0));
   const stemRing = mesh(torus(0.07, 0.022), mat('#4d7c0f', 0.65), 0, -0.02, 0);
   stemRing.rotation.x = Math.PI / 2;
   stem.add(stemBody, stemRing, blob(0.05, mat('#84cc16', 0.6), 0, 0.17, 0));
   body.add(stem);
-  // Cascas abertas no topo (3 abas com miolo claro)
+  // Cascas abertas no topo: 3 abas CURTAS e arredondadas (cápsula achatada,
+  // sem cone/ponta), inclinadas para TRÁS do topo (z negativo) e abertas só
+  // um pouco — leem como casquinha atrás da cabeça, nunca como catavento
+  // sobre o rosto. O grupo 'peel' continua sendo girado pelo Game.tsx.
   const peel = new THREE.Group();
-  peel.position.set(-0.05, 0.62, 0);
+  peel.position.set(-0.08, 0.64, -0.15);
+  // Colarinho que conecta as abas ao topo do corpo (nada flutuando)
+  peel.add(blob(0.07, mat('#f5b301', 0.55), 0, 0, 0.03, 1.5, 0.62, 0.8));
   for (let i = 0; i < 3; i++) {
     const pivot = new THREE.Group();
-    pivot.rotation.z = -0.7 + i * 0.55;
-    pivot.rotation.y = (i - 1) * 0.7;
-    const flap = shadowed(mesh(cone(0.13, 0.44), mat('#facc15', 0.52), 0, 0.17, 0));
-    flap.scale.z = 0.42;
-    const inner = mesh(cone(0.09, 0.36), mat('#fef9c3', 0.6), 0, 0.15, 0.035);
-    inner.scale.z = 0.3;
+    pivot.rotation.z = (i - 1) * 0.42;
+    pivot.rotation.x = -0.52; // ponta para trás, longe do rosto
+    pivot.rotation.y = (i - 1) * 0.18;
+    const flap = shadowed(mesh(capsule(0.062, 0.15), mat(skinColor, 0.52), 0, 0.13, 0));
+    flap.scale.set(1.3, 1, 0.45);
+    const inner = mesh(capsule(0.038, 0.09), mat('#fef9c3', 0.6), 0, 0.11, 0.032);
+    inner.scale.set(1.15, 1, 0.35);
     pivot.add(flap, inner);
     peel.add(pivot);
   }
   body.add(peel);
 
-  // Rosto grande, expressivo
+  // Rosto sobre a FAIXA do crescente (nesta altura o corpo vai de x≈-0.46 a
+  // x≈0.02): olhos/bochechas centrados em x≈-0.21, nada fora da silhueta.
   const eyes = new THREE.Group();
-  const eL = eye(0.105); eL.position.set(-0.16, 0.28, 0.3);
-  const eR = eye(0.105); eR.position.set(0.13, 0.3, 0.3);
+  const eL = eye(0.09); eL.position.set(-0.31, 0.3, 0.3);
+  const eR = eye(0.09); eR.position.set(-0.11, 0.3, 0.3);
   eyes.add(eL, eR);
   body.add(eyes);
-  body.add(brow(0.09, '#92400e', -0.17, 0.44, 0.34, 0.18));
-  body.add(brow(0.09, '#92400e', 0.13, 0.46, 0.34, -0.18));
-  body.add(blob(0.035, mat('#f59e0b', 0.55), -0.01, 0.19, 0.37, 1, 0.8, 0.7)); // narizinho
-  body.add(cheek(0.08, -0.31, 0.07, 0.29));
-  body.add(cheek(0.08, 0.29, 0.09, 0.29));
-  body.add(smile(0.09, -0.01, 0.11, 0.35));
-  // Lenço da skin: volta suave + nó + ponta pendurada com listra
+  body.add(brow(0.08, '#92400e', -0.32, 0.45, 0.33, 0.18));
+  body.add(brow(0.08, '#92400e', -0.1, 0.45, 0.33, -0.18));
+  body.add(blob(0.033, mat('#f59e0b', 0.55), -0.21, 0.19, 0.36, 1, 0.8, 0.7)); // narizinho
+  body.add(cheek(0.072, -0.38, 0.06, 0.29));
+  body.add(cheek(0.072, -0.05, 0.06, 0.29));
+  body.add(smile(0.082, -0.21, 0.1, 0.34));
+  // Lenço da skin: volta menor abraçando a faixa do crescente + nó + ponta
   const scarf = new THREE.Group();
-  scarf.position.set(-0.02, -0.32, 0.02);
-  const scarfRing = shadowed(mesh(torus(0.29, 0.095), mat(accent, 0.78)));
+  scarf.position.set(-0.2, -0.34, 0);
+  const scarfRing = shadowed(mesh(torus(0.24, 0.072), mat(accent, 0.78)));
   scarfRing.rotation.x = Math.PI / 2.25;
   scarfRing.scale.set(1, 1, 0.85);
-  const knot = blob(0.09, mat(accent, 0.78), 0.24, -0.05, 0.22, 1, 0.85, 0.85);
-  const tail = mesh(capsule(0.07, 0.2), mat(accent, 0.78), 0.3, -0.24, 0.2);
+  const knot = blob(0.075, mat(accent, 0.78), 0.2, -0.04, 0.18, 1, 0.85, 0.85);
+  const tail = mesh(capsule(0.06, 0.16), mat(accent, 0.78), 0.24, -0.2, 0.16);
   tail.rotation.z = 0.22;
   tail.scale.z = 0.55;
-  const tailStripe = mesh(torus(0.072, 0.02), mat('#ffffff', 0.7), 0.335, -0.36, 0.2);
+  const tailStripe = mesh(torus(0.062, 0.018), mat('#ffffff', 0.7), 0.27, -0.3, 0.16);
   tailStripe.rotation.x = Math.PI / 2;
   tailStripe.scale.set(1, 0.6, 1);
   scarf.add(scarfRing, knot, tail, tailStripe);
@@ -276,14 +282,16 @@ export function makeHero(skinColor = '#ffd23f', accent = '#ef4444'): HeroRig {
 
   const mkArm = (side: 1 | -1): THREE.Group => {
     const pivot = new THREE.Group();
-    pivot.position.set(side * 0.34, 0.12, 0.02);
-    const shoulder = blob(0.1, mat(skinColor, 0.55), 0, 0, 0);
-    const arm = shadowed(mesh(capsule(0.075, 0.3), mat(skinColor, 0.55), 0, -0.2, 0));
+    // Ombros nas bordas reais da faixa do crescente (o direito em x=0, não
+    // flutuando fora do corpo) e braço um pouco mais curto.
+    pivot.position.set(side < 0 ? -0.42 : 0, 0.08, 0);
+    const shoulder = blob(0.09, mat(skinColor, 0.55), 0, 0, 0);
+    const arm = shadowed(mesh(capsule(0.07, 0.26), mat(skinColor, 0.55), 0, -0.18, 0));
     // Luva branca com punho e polegar
-    const cuff = mesh(torus(0.085, 0.032), mat('#ffffff', 0.6), 0, -0.38, 0);
+    const cuff = mesh(torus(0.08, 0.03), mat('#ffffff', 0.6), 0, -0.34, 0);
     cuff.rotation.x = Math.PI / 2;
-    const glove = shadowed(blob(0.12, mat('#ffffff', 0.52), 0, -0.5, 0, 1, 1.08, 1));
-    const thumb = blob(0.055, mat('#ffffff', 0.52), -side * 0.1, -0.46, 0.05, 1, 1.25, 1);
+    const glove = shadowed(blob(0.11, mat('#ffffff', 0.52), 0, -0.45, 0, 1, 1.08, 1));
+    const thumb = blob(0.05, mat('#ffffff', 0.52), -side * 0.09, -0.41, 0.05, 1, 1.25, 1);
     pivot.add(shoulder, arm, cuff, glove, thumb);
     pivot.rotation.z = side * 0.35;
     body.add(pivot);
@@ -291,19 +299,21 @@ export function makeHero(skinColor = '#ffd23f', accent = '#ef4444'): HeroRig {
   };
   const mkLeg = (side: 1 | -1): THREE.Group => {
     const pivot = new THREE.Group();
-    pivot.position.set(side * 0.16, 0.34, 0);
+    // Pernas sob a massa do corpo, levemente escalonadas em z para os tênis
+    // não se fundirem numa massa só de frente.
+    pivot.position.set(side < 0 ? -0.26 : 0.04, 0.34, side * 0.05);
     const leg = shadowed(mesh(capsule(0.085, 0.18), mat(skinColor, 0.55), 0, -0.13, 0));
     // Meia branca entre perna e tênis
     const sock = mesh(capsule(0.088, 0.05), mat('#ffffff', 0.7), 0, -0.26, 0);
     const shoe = new THREE.Group();
     shoe.position.set(0.05, -0.32, 0);
-    const shoeBody = shadowed(blob(0.15, mat(accent, 0.48), 0, 0, 0, 1.5, 0.74, 0.98));
-    const toeCap = blob(0.11, mat('#ffffff', 0.5), 0.16, -0.015, 0, 1.05, 0.68, 1.05);
-    const sole = shadowed(mesh(roundedBox(0.46, 0.085, 0.29, 0.04), mat('#ffffff', 0.58), 0.02, -0.1, 0));
+    const shoeBody = shadowed(blob(0.13, mat(accent, 0.48), 0, 0, 0, 1.35, 0.7, 0.95));
+    const toeCap = blob(0.095, mat('#ffffff', 0.5), 0.13, -0.015, 0, 1.05, 0.68, 1.05);
+    const sole = shadowed(mesh(roundedBox(0.38, 0.08, 0.26, 0.04), mat('#ffffff', 0.58), 0.02, -0.09, 0));
     shoe.add(shoeBody, toeCap, sole);
     // Cadarços: duas barrinhas brancas sobre o peito do pé
     for (let i = 0; i < 2; i++) {
-      const lace = mesh(capsule(0.022, 0.13), mat('#ffffff', 0.6), 0.02 + i * 0.09, 0.1 - i * 0.012, 0);
+      const lace = mesh(capsule(0.02, 0.11), mat('#ffffff', 0.6), 0.0 + i * 0.08, 0.085 - i * 0.012, 0);
       lace.rotation.x = Math.PI / 2;
       lace.rotation.y = (i ? -1 : 1) * 0.18;
       shoe.add(lace);
@@ -361,20 +371,23 @@ export function makePineapple(): THREE.Group {
   body.scale.set(0.88, 1.18, 0.88);
   g.add(body);
   // Base da coroa
-  const crownBase = mesh(torus(0.2, 0.07), mat('#15803d', 0.65), 0, 1.22, 0);
+  const crownBase = mesh(torus(0.16, 0.05), mat('#15803d', 0.65), 0, 1.17, 0);
   crownBase.rotation.x = Math.PI / 2;
   g.add(crownBase);
-  // Coroa de folhas com nervura central
+  // Coroa de folhas CURTAS e arredondadas (cápsula achatada, sem cone),
+  // abertura modesta e inclinadas para trás — coroa legível, sem virar
+  // estrela/catavento maior que o corpo.
   for (let i = 0; i < 7; i++) {
     const leafColor = i % 2 ? '#16a34a' : '#22c55e';
-    const leaf = shadowed(mesh(cone(0.115, 0.66), mat(leafColor, 0.58), 0, 0.3, 0));
-    leaf.scale.z = 0.38;
-    const vein = mesh(capsule(0.016, 0.44), mat('#bbf7d0', 0.6), 0, 0.3, 0.045);
+    const leaf = shadowed(mesh(capsule(0.055, 0.26), mat(leafColor, 0.58), 0, 0.17, 0));
+    leaf.scale.set(1.45, 1, 0.42);
+    const vein = mesh(capsule(0.013, 0.24), mat('#bbf7d0', 0.6), 0, 0.17, 0.028);
     vein.scale.z = 0.5;
     const pivot = new THREE.Group();
-    pivot.position.y = 1.18;
-    pivot.rotation.z = (i - 3) * 0.34;
-    pivot.rotation.y = (i % 3 - 1) * 0.5;
+    pivot.position.y = 1.15;
+    pivot.rotation.z = (i - 3) * 0.21;
+    pivot.rotation.x = -0.22;
+    pivot.rotation.y = (i % 3 - 1) * 0.22;
     pivot.add(leaf, vein);
     g.add(pivot);
   }
@@ -383,15 +396,16 @@ export function makePineapple(): THREE.Group {
   g.add(eL, eR);
   g.add(brow(0.07, '#92400e', -0.17, 0.99, 0.45, 0.15));
   g.add(brow(0.07, '#92400e', 0.17, 0.99, 0.45, -0.15));
-  g.add(cheek(0.07, -0.3, 0.66, 0.38));
-  g.add(cheek(0.07, 0.3, 0.66, 0.38));
-  g.add(smile(0.08, 0, 0.64, 0.47));
+  g.add(cheek(0.07, -0.3, 0.66, 0.35));
+  g.add(cheek(0.07, 0.3, 0.66, 0.35));
+  g.add(smile(0.08, 0, 0.64, 0.45));
   for (const side of [-1, 1] as const) {
-    // Braço com pivô no ombro: Game.tsx anima rotation.z do 'armR'
-    // em torno de -0.9 (acenando para cima); o esquerdo espelha em +0.9.
+    // Braço com pivô no ombro apontando para FORA e para cima: Game.tsx
+    // anima rotation.z do 'armR' em torno de -0.9 (acenando); o esquerdo
+    // espelha em +0.9. (Antes o sinal cruzava os braços sobre o rosto.)
     const arm = new THREE.Group();
     arm.position.set(side * 0.42, 0.78, 0);
-    arm.rotation.z = side * 0.9;
+    arm.rotation.z = -side * 0.85;
     arm.name = side < 0 ? 'armL' : 'armR';
     const limb = shadowed(mesh(capsule(0.062, 0.26), mat('#d97706', 0.62), 0, 0.17, 0));
     const hand = shadowed(blob(0.095, mat('#f59e0b', 0.58), 0, 0.4, 0, 1, 1.1, 1));
@@ -460,26 +474,25 @@ export function makeMonster(kind: number, scale = 1): MonsterRig {
     [-0.42, -0.05, 0.24, 0.07], [-0.2, 0.28, -0.3, 0.08],
   ];
   for (const [sx, sy, sz, sr] of spots) {
-    const spot = blob(sr, mat(look.accent, 0.7), sx, sy, sz, 1, 0.85, 0.35);
-    spot.lookAt(sx * 2, sy * 2 + 0.52, sz * 2);
-    body.add(spot);
+    body.add(blob(sr, mat(look.accent, 0.7), sx, sy, sz, 1, 0.85, 0.35));
   }
-  // Rabo curvo em tubo com ponta arredondada
+  // Rabo curvo em tubo com ponta arredondada (mais curto, sem dominar)
   const tailPts = [
-    new THREE.Vector3(-0.48, 0.02, 0), new THREE.Vector3(-0.72, 0.06, 0),
-    new THREE.Vector3(-0.88, 0.2, 0), new THREE.Vector3(-0.92, 0.38, 0),
+    new THREE.Vector3(-0.44, 0.02, -0.05), new THREE.Vector3(-0.64, 0.06, -0.05),
+    new THREE.Vector3(-0.76, 0.2, -0.05), new THREE.Vector3(-0.8, 0.36, -0.05),
   ];
-  const tail = shadowed(mesh(tube(tailPts, 0.085, 20, 12), mat(look.body, 0.68)));
-  const tailTip = blob(0.1, mat(look.accent, 0.62), -0.92, 0.42, 0, 0.9, 1.15, 0.9);
+  const tail = shadowed(mesh(tube(tailPts, 0.08, 20, 12), mat(look.body, 0.68)));
+  const tailTip = blob(0.09, mat(look.accent, 0.62), -0.8, 0.4, -0.05, 0.9, 1.15, 0.9);
   body.add(tail, tailTip);
-  // Espinhos arredondados nas costas (cone suave + pontinha esfera)
+  // Espinhos CURTOS e arredondados nas costas, atrás (z negativo) e longe
+  // da cabeça — cápsula, sem cone espetando ao lado do rosto.
   for (let i = 0; i < 3; i++) {
     const spike = new THREE.Group();
-    spike.position.set(-0.3 + i * 0.28, 0.4 - Math.abs(i - 1) * 0.06, 0);
-    spike.rotation.z = -0.25;
-    const spikeBody = shadowed(mesh(cone(0.1, 0.27), mat(look.accent, 0.58), 0, 0.08, 0));
+    spike.position.set(-0.34 + i * 0.26, 0.36 - Math.abs(i - 1) * 0.05, -0.1);
+    spike.rotation.z = -0.2;
+    const spikeBody = shadowed(mesh(capsule(0.058, 0.1), mat(look.accent, 0.58), 0, 0.06, 0));
     spikeBody.scale.z = 0.7;
-    spike.add(spikeBody, blob(0.035, mat(look.accent, 0.58), 0, 0.22, 0));
+    spike.add(spikeBody, blob(0.03, mat(look.accent, 0.58), 0, 0.16, 0));
     body.add(spike);
   }
   // Perninhas com pezinho e dedinhos
@@ -487,24 +500,27 @@ export function makeMonster(kind: number, scale = 1): MonsterRig {
     const pivot = new THREE.Group();
     pivot.position.set(lx, 0.34, lz);
     const leg = shadowed(mesh(capsule(0.085, 0.2), mat(look.body, 0.68), 0, -0.16, 0));
-    const foot = shadowed(blob(0.11, mat(look.accent, 0.62), 0.05, -0.32, 0, 1.4, 0.6, 1.05));
+    const foot = shadowed(blob(0.11, mat(look.accent, 0.62), 0.05, -0.29, 0, 1.4, 0.6, 1.05));
     pivot.add(leg, foot);
     for (const dz of [-0.055, 0.055]) {
-      pivot.add(blob(0.042, mat('#fff7e0', 0.6), 0.19, -0.34, dz, 1.15, 0.7, 1));
+      pivot.add(blob(0.042, mat('#fff7e0', 0.6), 0.18, -0.31, dz, 1.15, 0.7, 1));
     }
     group.add(pivot);
     limbs.push(pivot);
   }
-  // Asas translúcidas de dois lóbulos com nervura (híbridos voadores)
+  // Asas translúcidas MENORES, as duas ATRÁS do corpo (z negativo),
+  // espiando pela lateral das costas em leque — a da frente não cobre mais
+  // corpo/rosto como uma elipse gigante voltada para a câmera.
   for (const side of [-1, 1] as const) {
     const pivot = new THREE.Group();
-    pivot.position.set(-0.1, 0.82, side * 0.3);
-    const wing = mesh(sphere(0.34, 26, 20), wingMaterial, -0.14, 0.1, side * 0.3);
-    wing.scale.set(1.3, 0.55, 0.14);
-    const wingSmall = mesh(sphere(0.22, 22, 16), wingMaterial, -0.3, -0.04, side * 0.24);
-    wingSmall.scale.set(1.2, 0.5, 0.13);
-    const vein = mesh(capsule(0.014, 0.5), mat('#e0f2fe', 0.4), -0.16, 0.1, side * 0.34);
-    vein.rotation.z = Math.PI / 2.3;
+    pivot.position.set(-0.22, 0.8, -0.26);
+    pivot.rotation.z = side * 0.38;
+    const wing = mesh(sphere(0.25, 26, 20), wingMaterial, -0.2, 0.06, 0);
+    wing.scale.set(1.25, 0.48, 0.12);
+    const wingSmall = mesh(sphere(0.17, 22, 16), wingMaterial, -0.34, -0.06, 0.01);
+    wingSmall.scale.set(1.15, 0.45, 0.11);
+    const vein = mesh(capsule(0.013, 0.36), mat('#e0f2fe', 0.4), -0.22, 0.06, 0.035);
+    vein.rotation.z = Math.PI / 2.2;
     pivot.add(wing, wingSmall, vein);
     group.add(pivot);
     wings.push(pivot);
@@ -516,69 +532,71 @@ export function makeMonster(kind: number, scale = 1): MonsterRig {
   group.add(head);
   const skull = shadowed(mesh(sphere(0.34, 34, 26), mat(look.head, 0.62)));
   head.add(skull);
-  // Topete / franja accent
-  head.add(blob(0.16, mat(look.accent, 0.65), -0.04, 0.3, 0.02, 1.15, 0.55, 1));
-  const muzzle = blob(0.2, mat('#fff7e0', 0.82), 0.2, -0.1, 0.12, 1.05, 0.75, 0.9);
+  // Topete / franja accent (menor, atrás da linha dos olhos)
+  head.add(blob(0.14, mat(look.accent, 0.65), -0.02, 0.29, -0.02, 1.1, 0.5, 0.95));
+  // Rosto FRONTAL e alinhado (centro x≈0.04): focinho, nariz, boca e os
+  // dois olhos no mesmo plano — nada escondido na lateral da cabeça.
+  const muzzle = blob(0.18, mat('#fff7e0', 0.82), 0.04, -0.11, 0.22, 1.1, 0.75, 0.8);
   head.add(muzzle);
-  const nose = blob(0.072, mat('#1f2937', 0.42), 0.38, -0.03, 0.14, 1, 0.85, 1.1);
+  const nose = blob(0.062, mat('#1f2937', 0.42), 0.04, -0.02, 0.4, 1, 0.85, 0.9);
   head.add(nose);
-  head.add(blob(0.022, mat('#ffffff', 0.3), 0.42, 0.01, 0.18)); // brilho do focinho
-  // Boca + dentinhos arredondados
-  const mouth = mesh(torus(0.11, 0.022, Math.PI * 0.85), mat('#7c2d12', 0.55), 0.3, -0.14, 0.14);
-  mouth.rotation.set(0.2, 0.5, Math.PI * 1.08);
+  head.add(blob(0.02, mat('#ffffff', 0.3), 0.07, 0.015, 0.45)); // brilho do focinho
+  // Boca + dentinhos arredondados (cápsula, sem cone)
+  const mouth = mesh(torus(0.09, 0.02, Math.PI * 0.9), mat('#7c2d12', 0.55), 0.04, -0.15, 0.38);
+  mouth.rotation.set(0.15, 0, Math.PI * 1.02);
   head.add(mouth);
-  for (const dz of [-0.08, 0.1]) {
-    const tooth = mesh(cone(0.042, 0.14, 16), mat('#ffffff', 0.38), 0.34, -0.23, 0.12 + dz);
-    tooth.rotation.x = Math.PI;
-    head.add(tooth, blob(0.02, mat('#ffffff', 0.38), 0.34, -0.3, 0.12 + dz));
+  for (const dx of [-0.06, 0.06]) {
+    const tooth = mesh(capsule(0.032, 0.05), mat('#ffffff', 0.38), 0.04 + dx, -0.22, 0.36);
+    tooth.scale.z = 0.7;
+    head.add(tooth);
   }
-  const eL = eye(0.095, '#7c2d12'); eL.position.set(0.14, 0.14, 0.27);
-  const eR = eye(0.095, '#7c2d12'); eR.position.set(0.3, 0.16, 0.05);
-  eR.rotation.y = 0.7;
+  const eL = eye(0.088, '#7c2d12'); eL.position.set(-0.11, 0.13, 0.29);
+  const eR = eye(0.088, '#7c2d12'); eR.position.set(0.19, 0.13, 0.27);
   head.add(eL, eR);
-  // Sobrancelhas bravinhas (fofo, não assustador) + bochecha
-  const browL = brow(0.08, look.accent, 0.13, 0.3, 0.3, -0.35);
-  const browR = brow(0.08, look.accent, 0.32, 0.32, 0.12, 0.3);
-  browR.rotation.y = 0.7;
-  head.add(browL, browR);
-  head.add(cheek(0.065, 0.02, -0.12, 0.3));
+  // Sobrancelhas bravinhas (fofo, não assustador) + bochechas dos dois lados
+  head.add(brow(0.075, look.accent, -0.12, 0.28, 0.31, -0.3));
+  head.add(brow(0.075, look.accent, 0.2, 0.28, 0.29, 0.3));
+  head.add(cheek(0.06, -0.2, -0.1, 0.25));
+  head.add(cheek(0.06, 0.28, -0.1, 0.19));
   // Orelhas/chifres conforme o híbrido, sempre com miolo
   const earKind = kind % 3;
   for (const side of [-1, 1] as const) {
     if (earKind === 0) {
+      // Orelha pontuda mas CURTA e arredondada (cápsula achatada, sem cone)
       const ear = new THREE.Group();
-      ear.position.set(-0.05, 0.34, side * 0.2);
-      ear.rotation.x = side * 0.35;
-      const outer = shadowed(mesh(cone(0.11, 0.32), mat(look.head, 0.62), 0, 0.08, 0));
-      outer.scale.z = 0.65;
-      const inner = mesh(cone(0.065, 0.22, 16), mat('#fda4af', 0.7), 0.02, 0.06, side * 0.045);
-      inner.scale.z = 0.4;
-      ear.add(outer, inner, blob(0.032, mat(look.head, 0.62), 0, 0.25, 0));
+      ear.position.set(-0.04, 0.32, side * 0.19);
+      ear.rotation.x = side * 0.3;
+      const outer = shadowed(mesh(capsule(0.068, 0.13), mat(look.head, 0.62), 0, 0.07, 0));
+      outer.scale.set(1, 1, 0.6);
+      const inner = blob(0.045, mat('#fda4af', 0.7), 0, 0.07, side * 0.04, 0.7, 1.2, 0.35);
+      ear.add(outer, inner, blob(0.03, mat(look.head, 0.62), 0, 0.19, 0));
       head.add(ear);
     } else if (earKind === 1) {
-      const ear = shadowed(blob(0.135, mat(look.accent, 0.62), -0.08, 0.3, side * 0.24, 0.7, 1, 0.45));
-      const inner = blob(0.085, mat('#fda4af', 0.72), -0.06, 0.3, side * 0.29, 0.6, 0.9, 0.3);
+      const ear = shadowed(blob(0.12, mat(look.accent, 0.62), -0.06, 0.28, side * 0.22, 0.7, 1, 0.45));
+      const inner = blob(0.075, mat('#fda4af', 0.72), -0.04, 0.28, side * 0.27, 0.6, 0.9, 0.3);
       head.add(ear, inner);
     } else {
+      // Chifre curto e arredondado (cápsula + pontinha esfera, sem cone)
       const horn = new THREE.Group();
-      horn.position.set(-0.02, 0.36, side * 0.18);
-      horn.rotation.x = side * 0.5;
-      const hornBody = shadowed(mesh(cone(0.072, 0.36), mat('#fef3c7', 0.48), 0, 0.1, 0));
-      const hornRing = mesh(torus(0.062, 0.016), mat('#f59e0b', 0.55), 0, 0.02, 0);
+      horn.position.set(-0.02, 0.34, side * 0.17);
+      horn.rotation.x = side * 0.45;
+      const hornBody = shadowed(mesh(capsule(0.05, 0.16), mat('#fef3c7', 0.48), 0, 0.09, 0));
+      const hornRing = mesh(torus(0.052, 0.015), mat('#f59e0b', 0.55), 0, 0.01, 0);
       hornRing.rotation.x = Math.PI / 2;
-      horn.add(hornBody, hornRing, blob(0.03, mat('#fef3c7', 0.48), 0, 0.29, 0));
+      horn.add(hornBody, hornRing, blob(0.032, mat('#fef3c7', 0.48), 0, 0.23, 0));
       head.add(horn);
     }
   }
-  // Juba fofa para leões (kind 10, 11): anel de bolinhas em vez de torus cru
+  // Juba fofa para leões/chefões (kind 10, 11): anel de bolinhas ATRÁS da
+  // cabeça (z negativo), menor — emoldura o rosto sem cobri-lo nem virar
+  // massa maior que o corpo.
   if (kind === 10 || kind === 11) {
     const mane = new THREE.Group();
-    mane.position.set(-0.08, 0.02, 0);
-    mane.rotation.y = Math.PI / 2.4;
+    mane.position.set(0.02, 0.02, -0.1);
     for (let i = 0; i < 12; i++) {
       const a = (i / 12) * Math.PI * 2;
-      const puff = shadowed(blob(0.15, mat(i % 2 ? '#b45309' : '#d97706', 0.85),
-        Math.cos(a) * 0.37, Math.sin(a) * 0.37, 0, 1, 1, 0.8));
+      const puff = shadowed(blob(0.105, mat(i % 2 ? '#b45309' : '#d97706', 0.85),
+        Math.cos(a) * 0.33, Math.sin(a) * 0.33, 0, 1, 1, 0.8));
       mane.add(puff);
     }
     head.add(mane);
@@ -610,7 +628,8 @@ export function makeRobot(): THREE.Group {
   // Botõezinhos do peito
   const buttonColors = ['#f87171', '#fde047', '#4ade80'];
   buttonColors.forEach((c, i) => {
-    g.add(blob(0.038, glowMat(c, 0.7), -0.13 + i * 0.13, 1.08, 0.36, 1, 1, 0.6));
+    // z=0.4: sobre a superfície do tronco (antes ficavam embutidos/invisíveis)
+    g.add(blob(0.038, glowMat(c, 0.7), -0.13 + i * 0.13, 1.08, 0.4, 1, 1, 0.6));
   });
   // Pescoço/colcolarinho
   const collar = mesh(torus(0.2, 0.06), accent, 0, 1.3, 0);
@@ -618,8 +637,8 @@ export function makeRobot(): THREE.Group {
   g.add(collar);
   const head = shadowed(mesh(sphere(0.34, 36, 28), bodyMat, 0, 1.54, 0));
   g.add(head);
-  // Faixa no topo da cabeça
-  const headStripe = mesh(torus(0.335, 0.035), accent, 0, 1.62, 0);
+  // Faixa no topo da cabeça (mais alta e fina, sem cruzar os olhos do visor)
+  const headStripe = mesh(torus(0.315, 0.028), accent, 0, 1.67, 0);
   headStripe.rotation.x = Math.PI / 2.15;
   g.add(headStripe);
   const visor = mesh(sphere(0.27, 32, 24), mat('#0f172a', 0.22), 0, 1.56, 0.14);
@@ -661,9 +680,9 @@ export function makeRobot(): THREE.Group {
   }
   // Antena com bolinha brilhante e halo — 'antennaBall' pulsa no Game.tsx
   const antenna = mesh(capsule(0.025, 0.24), accent, 0, 2.0, 0);
-  const antennaBall = mesh(sphere(0.075, 24, 18), glowMat('#fde047', 1.15), 0, 2.18, 0);
+  const antennaBall = mesh(sphere(0.07, 24, 18), glowMat('#fde047', 1.15), 0, 2.18, 0);
   antennaBall.name = 'antennaBall';
-  const halo = mesh(torus(0.13, 0.016), glowMat('#fde047', 0.7), 0, 2.18, 0);
+  const halo = mesh(torus(0.11, 0.014), glowMat('#fde047', 0.7), 0, 2.18, 0);
   halo.rotation.x = Math.PI / 2.6;
   g.add(antenna, antennaBall, halo);
   // Base flutuante em lathe + anel de propulsão + luzinhas

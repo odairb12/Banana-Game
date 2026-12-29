@@ -158,32 +158,32 @@ function soilTexture(soil: string, dark: string): THREE.CanvasTexture {
   const ctx = cv.getContext('2d')!;
   ctx.fillStyle = soil; ctx.fillRect(0, 0, 256, 256);
   const r = rng(7);
-  // Estratos ondulados
+  // Estratos ondulados bem suaves (sem faixas de alto contraste)
   for (let band = 0; band < 5; band++) {
     ctx.fillStyle = dark;
-    ctx.globalAlpha = 0.16 + (band % 2) * 0.1;
+    ctx.globalAlpha = 0.06 + (band % 2) * 0.04;
     ctx.beginPath();
     const y0 = band * 56 + 18;
     ctx.moveTo(0, y0);
     for (let x = 0; x <= 256; x += 32) ctx.lineTo(x, y0 + Math.sin(x * 0.05 + band * 2) * 5);
-    ctx.lineTo(256, y0 + 15); ctx.lineTo(0, y0 + 15);
+    ctx.lineTo(256, y0 + 10); ctx.lineTo(0, y0 + 10);
     ctx.closePath(); ctx.fill();
   }
   ctx.globalAlpha = 1;
-  // Torrões escuros + pedrinhas claras com brilho
-  for (let i = 0; i < 90; i++) {
+  // Torrões e pedrinhas discretos, próximos do tom da terra
+  for (let i = 0; i < 58; i++) {
     ctx.fillStyle = dark;
-    ctx.globalAlpha = 0.35 + r() * 0.4;
+    ctx.globalAlpha = 0.14 + r() * 0.2;
     ctx.beginPath();
-    ctx.ellipse(r() * 256, r() * 256, 3 + r() * 9, 2 + r() * 5, r() * 3, 0, Math.PI * 2);
+    ctx.ellipse(r() * 256, r() * 256, 2 + r() * 6, 1.5 + r() * 3.5, r() * 3, 0, Math.PI * 2);
     ctx.fill();
   }
-  for (let i = 0; i < 42; i++) {
-    const px = r() * 256, py = r() * 256, pr = 2 + r() * 4;
-    ctx.globalAlpha = 0.5;
+  for (let i = 0; i < 22; i++) {
+    const px = r() * 256, py = r() * 256, pr = 1.5 + r() * 2.8;
+    ctx.globalAlpha = 0.2;
     ctx.fillStyle = '#ffffff';
     ctx.beginPath(); ctx.ellipse(px, py, pr, pr * 0.7, r() * 3, 0, Math.PI * 2); ctx.fill();
-    ctx.globalAlpha = 0.35;
+    ctx.globalAlpha = 0.16;
     ctx.fillStyle = dark;
     ctx.beginPath(); ctx.ellipse(px, py + pr * 0.55, pr, pr * 0.45, 0, 0, Math.PI); ctx.fill();
   }
@@ -255,8 +255,8 @@ export function buildWorld(course: Course): WorldRig {
   const sphereHi = paintY(new THREE.SphereGeometry(1, 20, 14), gradWhiteTop, gradShade);
   const sphereLo = paintY(new THREE.SphereGeometry(1, 12, 9), gradWhiteTop, gradShade);
   const coneUnit = paintY(
-    new THREE.ConeGeometry(0.5, 1, 8).translate(0, 0.5, 0),
-    new THREE.Color(1.1, 1.1, 1.05), new THREE.Color(0.52, 0.58, 0.52));
+    new THREE.ConeGeometry(0.5, 1, 12).translate(0, 0.5, 0),
+    new THREE.Color(1.04, 1.04, 1.01), new THREE.Color(0.7, 0.74, 0.68));
   const cylUnit = paintY(new THREE.CylinderGeometry(0.62, 1, 1, 10),
     new THREE.Color(1.05, 1.03, 1), new THREE.Color(0.66, 0.6, 0.55));
   const boxUnit = paintY(new THREE.BoxGeometry(1, 1, 1),
@@ -333,24 +333,24 @@ export function buildWorld(course: Course): WorldRig {
       new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false }));
     if (starMesh) background.add(starMesh);
   } else {
-    // Passarinhos distantes (duas asinhas por pássaro, instanciados)
+    // Passarinhos distantes (duas asinhas finas e suaves por pássaro)
     const wings = newCol();
-    const birdCol = tint(t.skyTop, 0.42);
+    const birdCol = tint(t.skyTop, 0.62);
     for (let i = 0; i < 7; i++) {
-      const bx = -10 + rand() * (L + 20), by = 10.5 + rand() * 5, bz = -30 - rand() * 8;
-      const sc = 0.75 + rand() * 0.6, flap = 0.35 + rand() * 0.3;
-      put(wings, bx - 0.42 * sc, by, bz, 0.85 * sc, 0.07, 0.16, 0, 0, flap, birdCol);
-      put(wings, bx + 0.42 * sc, by, bz, 0.85 * sc, 0.07, 0.16, 0, 0, -flap, birdCol);
+      const bx = -10 + rand() * (L + 20), by = 6.6 + rand() * 2.8, bz = -30 - rand() * 8;
+      const sc = 0.45 + rand() * 0.32, flap = 0.2 + rand() * 0.18;
+      put(wings, bx - 0.3 * sc, by, bz, 0.62 * sc, 0.032, 0.09, 0, 0, flap, birdCol);
+      put(wings, bx + 0.3 * sc, by, bz, 0.62 * sc, 0.032, 0.09, 0, 0, -flap, birdCol);
     }
     const birdMesh = buildInst(wings, boxUnit,
-      new THREE.MeshBasicMaterial({ vertexColors: true }));
+      new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.55 }));
     if (birdMesh) background.add(birdMesh);
   }
-  sun.position.set(L * 0.35, 17, -55);
+  sun.position.set(L * 0.35, 12.5, -55);
   background.add(sun);
 
-  // Colinas em camadas (esferas achatadas com gradiente, capuz claro e pinheirinhos)
-  const hillCaps = newCol(), hillTrees = newCol();
+  // Colinas em camadas (esferas achatadas com gradiente e pinheirinhos)
+  const hillTrees = newCol();
   const hillLayer = (
     z: number, color: string, baseY: number, rMin: number, rMax: number, step: number,
     near: boolean,
@@ -371,22 +371,18 @@ export function buildWorld(course: Course): WorldRig {
         for (let i = 0; i < n; i++) {
           const dx = (rand() - 0.5) * r * 1.15;
           const surfY = hy + 0.62 * Math.sqrt(Math.max(0, r * r - dx * dx));
-          const ts = 0.65 + rand() * 0.7;
-          put(hillTrees, hx + dx, surfY - 0.25, hz + r * 0.42,
-            ts, ts * (1.7 + rand() * 0.7), ts, 0, rand() * 3, 0, tint(color, 0.68 + rand() * 0.14));
+          // Pinheiros baixos, largos e em tom próximo ao da colina
+          const ts = 0.95 + rand() * 0.55;
+          put(hillTrees, hx + dx, surfY - 0.38, hz + r * 0.42,
+            ts, ts * (1.02 + rand() * 0.32), ts, 0, rand() * 3, 0, tint(color, 0.8 + rand() * 0.12));
         }
-      } else if (rand() < 0.7) {
-        put(hillCaps, hx - r * 0.12, hy + r * 0.56, hz + r * 0.18,
-          r * 0.46, r * 0.15, r * 0.34, 0, 0, 0.06, tint(color, 1.32));
       }
     }
     const hillMesh = buildInst(hills, sphereHi, m);
     if (hillMesh) background.add(hillMesh);
   };
-  hillLayer(-34, t.hillFar, 2.5, 9, 15, 13, false);
-  hillLayer(-22, t.hillNear, 0.5, 6, 10, 10, true);
-  const capMesh = buildInst(hillCaps, sphereHi, vcMat);
-  if (capMesh) background.add(capMesh);
+  hillLayer(-34, t.hillFar, 3.3, 9, 15, 13, false);
+  hillLayer(-22, t.hillNear, 1.1, 6, 10, 10, true);
   const hillTreeMesh = buildInst(hillTrees, coneUnit, vcMat);
   if (hillTreeMesh) background.add(hillTreeMesh);
 
@@ -406,7 +402,7 @@ export function buildWorld(course: Course): WorldRig {
     blob.position.set((rand() - 0.5) * iw * 0.4, 0.25 + br2 * 0.85, -0.2);
     blob.material = new THREE.MeshStandardMaterial({ color: t.tree, vertexColors: true, roughness: 0.9 });
     isl.add(cap, under, blob);
-    isl.position.set(6 + i * (L / 3) + rand() * 8, 7 + rand() * 3.6, -27 - rand() * 5);
+    isl.position.set(6 + i * (L / 3) + rand() * 8, 4.5 + rand() * 3, -27 - rand() * 5);
     background.add(isl);
   }
 
@@ -431,7 +427,7 @@ export function buildWorld(course: Course): WorldRig {
       new THREE.Color(0.84, 0.87, 0.95)); // base sombreada e achatada
     const mesh = buildInst(puffs, sphereHi, cloudMat, false, false, true);
     if (mesh) c.add(mesh);
-    c.position.set(-14 + i * 9 + rand() * 5, 8.5 + rand() * 4.5, -16 - rand() * 8);
+    c.position.set(-14 + i * 9 + rand() * 5, 5.5 + rand() * 4, -16 - rand() * 8);
     clouds.add(c);
   }
   background.add(clouds);
@@ -440,20 +436,24 @@ export function buildWorld(course: Course): WorldRig {
   // --- Detalhes de borda reutilizáveis (coords locais + offset) -----------
   const grassTints = [tint(t.grass, 1.06), tint(t.grass, 0.94), tint(t.grassDark, 1.12), tint(t.grass, 1.22)];
   const addScallops = (col: Col, ox: number, oy: number, w: number, z: number, y: number, sc: number) => {
-    const n = Math.min(26, Math.max(2, Math.floor(w / 0.72)));
+    // Recorte menor, espaçado e irregular (com falhas), sem fileira de bolinhas
+    const n = Math.min(20, Math.max(2, Math.floor(w / 0.95)));
     for (let i = 0; i < n; i++) {
-      const fx = n === 1 ? 0 : -w / 2 + 0.4 + (i * (w - 0.8)) / (n - 1);
-      const s = sc * (0.85 + rand() * 0.4);
-      put(col, ox + fx, oy + y + (rand() - 0.5) * 0.07, z,
-        0.44 * s, 0.3 * s, 0.24 * s, 0, rand() * 0.6, (rand() - 0.5) * 0.25,
+      if (rand() < 0.18) continue;
+      const fx = -w / 2 + 0.4 + (i * (w - 0.8)) / Math.max(1, n - 1) + (rand() - 0.5) * 0.3;
+      const s = sc * (0.62 + rand() * 0.62);
+      put(col, ox + fx, oy + y + (rand() - 0.5) * 0.16, z + (rand() - 0.5) * 0.1,
+        0.34 * s, 0.22 * s, 0.2 * s, 0, rand() * 0.9, (rand() - 0.5) * 0.4,
         grassTints[Math.floor(rand() * grassTints.length)]);
     }
-    // Recorte também nas pontas laterais
+    // Recorte também nas pontas laterais, igualmente irregular
     for (const side of [-1, 1]) {
       for (let i = 0; i < 3; i++) {
-        const s = sc * (0.8 + rand() * 0.35);
-        put(col, ox + side * (w / 2 + 0.04), oy + y, z - 0.55 - i * 0.62,
-          0.24 * s, 0.3 * s, 0.44 * s, 0, 0, 0,
+        if (rand() < 0.3) continue;
+        const s = sc * (0.6 + rand() * 0.55);
+        put(col, ox + side * (w / 2 + 0.02), oy + y + (rand() - 0.5) * 0.14,
+          z - 0.6 - i * 0.68 + (rand() - 0.5) * 0.24,
+          0.2 * s, 0.22 * s, 0.34 * s, 0, 0, (rand() - 0.5) * 0.3,
           grassTints[Math.floor(rand() * grassTints.length)]);
       }
     }
@@ -462,11 +462,11 @@ export function buildWorld(course: Course): WorldRig {
     const n = Math.min(30, Math.floor(w * density));
     for (let i = 0; i < n; i++) {
       const front = rand() < 0.72;
-      const hgt = 0.24 + rand() * 0.3;
+      const hgt = 0.15 + rand() * 0.2;
       put(col, ox - w / 2 + 0.3 + rand() * (w - 0.6), oy + 0.0,
         front ? zFront - rand() * 0.35 : -zFront + rand() * 0.3,
-        0.3 + rand() * 0.22, hgt, 0.3 + rand() * 0.22,
-        (rand() - 0.5) * 0.35, rand() * 3, (rand() - 0.5) * 0.35,
+        0.34 + rand() * 0.2, hgt, 0.34 + rand() * 0.2,
+        (rand() - 0.5) * 0.5, rand() * 3, (rand() - 0.5) * 0.5,
         grassTints[Math.floor(rand() * grassTints.length)]);
     }
   };
@@ -474,8 +474,8 @@ export function buildWorld(course: Course): WorldRig {
   // Plataformas
   const grassTopCol = new THREE.Color(1.14, 1.14, 1.06);
   const grassBotCol = new THREE.Color(0.46, 0.68, 0.46);
-  const soilTopCol = new THREE.Color(1.06, 1.02, 0.98);
-  const soilBotCol = new THREE.Color(0.52, 0.45, 0.4);
+  const soilTopCol = new THREE.Color(1.04, 1.01, 0.98);
+  const soilBotCol = new THREE.Color(0.7, 0.64, 0.59);
   for (const s of course.solids) {
     const g = new THREE.Group();
     // Estáticas alimentam os coletores globais; móveis levam detalhes locais.
@@ -524,15 +524,15 @@ export function buildWorld(course: Course): WorldRig {
       soilMesh.castShadow = true;
       soilMesh.receiveShadow = true;
       g.add(soilMesh);
-      // Estratos modelados: faixas arredondadas levemente salientes
+      // Estratos modelados discretos: tons próximos ao da terra, pouco salientes
       const bands: [number, THREE.Color, THREE.Color][] = [
-        [-1.02, tint(t.soilDark, 1.08), tint(t.soilDark, 0.7)],
-        [-1.95, tint(t.soil, 1.22), tint(t.soil, 0.82)],
-        [-2.9, tint(t.soilDark, 1.02), tint(t.soilDark, 0.64)],
+        [-1.02, tint(t.soil, 0.94), tint(t.soil, 0.82)],
+        [-1.95, tint(t.soil, 1.06), tint(t.soil, 0.92)],
+        [-2.9, tint(t.soil, 0.9), tint(t.soil, 0.78)],
       ];
       for (const [by, bTop, bBot] of bands) {
         if (s.h < -by + 0.25) continue;
-        const band = new THREE.Mesh(roundedSlab(s.w + 0.1, 0.17, 3.42, 0.08, bTop, bBot), vcMat);
+        const band = new THREE.Mesh(roundedSlab(s.w + 0.04, 0.11, 3.36, 0.05, bTop, bBot), vcMat);
         band.position.y = by;
         band.receiveShadow = true;
         g.add(band);
@@ -548,22 +548,22 @@ export function buildWorld(course: Course): WorldRig {
       addTufts(tfCol, ox, oy, s.w, 1.52, 1.5);
       if (!s.moving) {
         // Pedrinhas embutidas na face frontal da terra
-        const nPeb = Math.min(16, Math.floor(s.w * 1.1));
+        const nPeb = Math.min(10, Math.floor(s.w * 0.7));
         for (let i = 0; i < nPeb && s.h > 0.9; i++) {
-          const ps = 0.1 + rand() * 0.17;
+          const ps = 0.07 + rand() * 0.1;
           put(pebbles, s.x - s.w / 2 + 0.4 + rand() * (s.w - 0.8),
-            s.y - 0.72 - rand() * Math.max(0.1, s.h - 1.05), 1.62,
-            ps * 1.5, ps, ps * 0.7, rand() * 0.6, rand() * 3, rand() * 0.6,
-            rand() < 0.55 ? tint(t.soilDark, 0.85 + rand() * 0.4) : tint('#9aa3ad', 0.8 + rand() * 0.35));
+            s.y - 0.72 - rand() * Math.max(0.1, s.h - 1.05), 1.58,
+            ps * 1.5, ps, ps * 0.5, rand() * 0.6, rand() * 3, rand() * 0.6,
+            rand() < 0.78 ? tint(t.soil, 0.82 + rand() * 0.3) : tint('#9aa3ad', 0.68 + rand() * 0.22));
         }
         // Raízes descendo da grama pela face da terra
         const nRoot = Math.min(10, Math.floor(s.w / 1.15));
         for (let i = 0; i < nRoot && s.h > 0.8; i++) {
           const len = 0.4 + rand() * 0.55;
           put(roots, s.x - s.w / 2 + 0.5 + rand() * (s.w - 1),
-            s.y - 0.42 - len / 2, 1.68,
-            0.045, len, 0.045, 0.1, 0, (rand() - 0.5) * 0.55,
-            tint(t.trunk, 0.72 + rand() * 0.3));
+            s.y - 0.42 - len / 2, 1.66,
+            0.034, len, 0.034, 0.1, 0, (rand() - 0.5) * 0.55,
+            tint(t.trunk, 0.85 + rand() * 0.25));
         }
       }
     }
@@ -621,11 +621,11 @@ export function buildWorld(course: Course): WorldRig {
         crownR * 0.62, crownR * 0.56, crownR * 0.6, 0, rand() * 3, 0, tint(t.tree, baseTint * 0.94));
       put(crowns, tx - crownR * 0.7, cy - crownR * 0.26, tz + 0.1,
         crownR * 0.55, crownR * 0.5, crownR * 0.54, 0, rand() * 3, 0, tint(t.tree, baseTint * 0.9));
-      // Brilho no topo + sombra embaixo: copa com volume
-      put(crowns, tx - crownR * 0.28, cy + crownR * 0.42, tz + crownR * 0.34,
-        crownR * 0.52, crownR * 0.42, crownR * 0.5, 0, rand() * 3, 0, tint(t.tree, 1.3));
+      // Brilho discreto no topo + sombra leve embaixo: volume sem mancha pálida
+      put(crowns, tx - crownR * 0.2, cy + crownR * 0.5, tz + crownR * 0.22,
+        crownR * 0.36, crownR * 0.28, crownR * 0.34, 0, rand() * 3, 0, tint(t.tree, 1.13));
       put(crowns, tx + crownR * 0.15, cy - crownR * 0.62, tz + crownR * 0.42,
-        crownR * 0.6, crownR * 0.42, crownR * 0.5, 0, rand() * 3, 0, tint(t.tree, 0.74));
+        crownR * 0.6, crownR * 0.42, crownR * 0.5, 0, rand() * 3, 0, tint(t.tree, 0.84));
       for (let j = 0; j < 5; j++) {
         put(fruits, tx + (rand() - 0.5) * crownR * 1.6,
           cy + (rand() - 0.5) * crownR * 1.1, tz + crownR * 0.82,
@@ -684,12 +684,13 @@ export function buildWorld(course: Course): WorldRig {
       }
     }
 
-    // Flores com pétalas modeladas na borda frontal
-    const flowers = Math.floor(s.w * 1.1);
+    // Flores espalhadas em profundidade (frente e fundo), sem fileira na borda
+    const flowers = Math.floor(s.w * 0.8);
     for (let i = 0; i < flowers; i++) {
       const fx = s.x - s.w / 2 + 0.3 + rand() * (s.w - 0.6);
-      const fz = 1.28 + rand() * 0.38;
-      const fh = 0.3 + rand() * 0.22;
+      const fz = rand() < 0.58 ? 0.82 + rand() * 0.62 : -1.28 + rand() * 0.55;
+      const fh = 0.24 + rand() * 0.26;
+      const fs = 0.8 + rand() * 0.4;
       put(stems, fx, s.y + fh / 2, fz, 0.028, fh, 0.028,
         (rand() - 0.5) * 0.22, 0, (rand() - 0.5) * 0.22, tint(t.grassDark, 1.05));
       put(leaves, fx + 0.09, s.y + fh * 0.42, fz, 0.11, 0.045, 0.06,
@@ -697,10 +698,10 @@ export function buildWorld(course: Course): WorldRig {
       const col = flowerCols[Math.floor(rand() * flowerCols.length)];
       for (let p = 0; p < 5; p++) {
         const a = (p / 5) * Math.PI * 2 + rand() * 0.2;
-        put(petals, fx + Math.cos(a) * 0.105, s.y + fh + Math.sin(a) * 0.105, fz,
-          0.095, 0.062, 0.04, 0, 0, a, col);
+        put(petals, fx + Math.cos(a) * 0.105 * fs, s.y + fh + Math.sin(a) * 0.105 * fs, fz,
+          0.095 * fs, 0.062 * fs, 0.04, 0, 0, a, col);
       }
-      put(centers, fx, s.y + fh, fz + 0.035, 0.062, 0.062, 0.05, 0, 0, 0, C('#fbbf24'));
+      put(centers, fx, s.y + fh, fz + 0.035, 0.062 * fs, 0.062 * fs, 0.05, 0, 0, 0, C('#fbbf24'));
     }
   }
 
@@ -732,24 +733,28 @@ export function buildWorld(course: Course): WorldRig {
   const blobMesh = buildInst(blobs, blobGeo, blobMat);
   if (blobMesh) { blobMesh.renderOrder = 1; group.add(blobMesh); }
 
-  // Faixa de primeiro plano: ondulações de grama + tufos em camadas
+  // Primeiro plano bem baixo e discreto: só uma franja no rodapé do retrato,
+  // sem espinhos gigantes nem faixa reta parecendo água
   const fg = new THREE.Group();
   const fgSwells = newCol(), fgTufts = newCol(), fgDots = newCol();
-  for (let i = 0; i < Math.ceil(L / 7); i++) {
-    put(fgSwells, -10 + i * 7 + rand() * 3, -3.6 - rand() * 0.5, 5.4,
-      4.6 + rand() * 2.4, 1.5 + rand() * 0.6, 1.6, 0, 0, 0, tint(t.grassDark, 0.62));
+  for (let i = 0; i < Math.ceil(L / 6); i++) {
+    put(fgSwells, -10 + i * 6 + rand() * 3.4, -4.55 - rand() * 0.55, 5.2 + rand() * 0.7,
+      3.8 + rand() * 2.6, 1.05 + rand() * 0.45, 1.5, 0, 0, (rand() - 0.5) * 0.06,
+      tint(t.grassDark, 0.58 + rand() * 0.14));
   }
   for (let i = 0; i < Math.ceil(L / 1.15); i++) {
+    if (rand() < 0.25) continue;
     const bx = -8 + i * 1.15 + rand() * 0.7;
+    const baseY = -3.72 - rand() * 0.3;
     const blades = 3;
     for (let b = 0; b < blades; b++) {
-      put(fgTufts, bx + (b - 1) * 0.24, -2.6, 4.6 + (rand() - 0.5) * 0.5,
-        0.42 + rand() * 0.2, 0.75 + rand() * 0.65, 0.42,
-        (rand() - 0.5) * 0.3, rand() * 3, (b - 1) * 0.28,
-        tint(t.grassDark, 0.72 + rand() * 0.35));
+      put(fgTufts, bx + (b - 1) * 0.2, baseY, 4.6 + (rand() - 0.5) * 0.5,
+        0.3 + rand() * 0.14, 0.3 + rand() * 0.28, 0.3,
+        (rand() - 0.5) * 0.45, rand() * 3, (b - 1) * 0.34,
+        tint(t.grassDark, 0.66 + rand() * 0.3));
     }
-    if (rand() < 0.3) {
-      put(fgDots, bx, -1.95 + rand() * 0.4, 4.75, 0.09, 0.09, 0.09, 0, 0, 0,
+    if (rand() < 0.22) {
+      put(fgDots, bx, baseY + 0.42 + rand() * 0.25, 4.75, 0.07, 0.07, 0.07, 0, 0, 0,
         flowerCols[Math.floor(rand() * flowerCols.length)]);
     }
   }

@@ -351,9 +351,13 @@ export default function Game() {
                 className="pointer-events-auto h-11 w-11 rounded-full bg-black/35 border-2 border-white/50 text-white font-black">II</button>
             </div>
           </div>
-          <div className="mx-auto mt-2 h-2 w-[min(520px,72vw)] rounded-full bg-black/30 overflow-hidden">
-            <div className="h-full rounded-full bg-gradient-to-r from-yellow-300 to-amber-500 transition-[width] duration-200"
-              style={{ width: `${Math.round(hud.progress * 100)}%` }} />
+          <div className="relative mx-auto mt-2 h-2.5 w-[min(520px,72vw)]">
+            <div className="absolute inset-0 rounded-full bg-white/40 border border-white/70 shadow-[inset_0_1px_2px_rgba(0,0,0,0.25)] overflow-hidden">
+              <div className="h-full rounded-full bg-gradient-to-r from-yellow-300 to-amber-500 transition-[width] duration-200"
+                style={{ width: `${Math.round(hud.progress * 100)}%`, minWidth: 10 }} />
+            </div>
+            <div className="absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-yellow-300 border-2 border-white shadow transition-[left] duration-200"
+              style={{ left: `${Math.round(hud.progress * 100)}%` }} />
           </div>
           {hud.bossMax > 0 && (
             <div className="mx-auto mt-2 w-[min(420px,70vw)]">
@@ -387,24 +391,24 @@ export default function Game() {
       {screen === 'playing' && (
         <div className="absolute inset-x-0 bottom-0 pointer-events-none flex items-end justify-between"
           style={{
-            paddingLeft: 'max(28px, env(safe-area-inset-left))',
-            paddingRight: 'max(28px, env(safe-area-inset-right))',
-            paddingBottom: portrait ? 'max(96px, calc(env(safe-area-inset-bottom) + 84px))' : 'max(22px, env(safe-area-inset-bottom))',
+            paddingLeft: portrait ? 'max(24px, env(safe-area-inset-left))' : 'max(28px, env(safe-area-inset-left))',
+            paddingRight: portrait ? 'max(24px, env(safe-area-inset-right))' : 'max(28px, env(safe-area-inset-right))',
+            paddingBottom: portrait ? 'max(28px, calc(env(safe-area-inset-bottom) + 20px))' : 'max(22px, env(safe-area-inset-bottom))',
           }}>
-          <div className="flex gap-3">
-            {btn('left', '◀', 'h-[72px] w-[72px] text-3xl')}
-            {btn('right', '▶', 'h-[72px] w-[72px] text-3xl')}
+          <div className={`flex ${portrait ? 'gap-2' : 'gap-3'}`}>
+            {btn('left', '◀', portrait ? 'h-[64px] w-[64px] text-2xl' : 'h-[72px] w-[72px] text-3xl')}
+            {btn('right', '▶', portrait ? 'h-[64px] w-[64px] text-2xl' : 'h-[72px] w-[72px] text-3xl')}
           </div>
-          <div className="flex items-end gap-3">
-            {btn('fire', '🔥', 'h-[60px] w-[60px] text-2xl mb-1')}
-            {btn('jump', 'PULAR', 'h-[84px] w-[84px] text-base')}
+          <div className={`flex items-end ${portrait ? 'gap-2' : 'gap-3'}`}>
+            {btn('fire', '🔥', portrait ? 'h-[56px] w-[56px] text-xl mb-1' : 'h-[60px] w-[60px] text-2xl mb-1')}
+            {btn('jump', 'PULAR', portrait ? 'h-[76px] w-[76px] text-sm' : 'h-[84px] w-[84px] text-base')}
           </div>
         </div>
       )}
 
       {screen === 'playing' && portrait && !touchUI && (
-        <div className="absolute inset-x-0 text-center text-white/90 font-bold text-sm drop-shadow pointer-events-none"
-          style={{ bottom: 'max(24px, env(safe-area-inset-bottom))' }}>
+        <div className="absolute inset-x-0 px-4 text-center text-white/90 font-bold text-sm drop-shadow pointer-events-none"
+          style={{ bottom: 'max(116px, calc(env(safe-area-inset-bottom) + 108px))' }}>
           📱 Girar o celular deixa a fase mais larga — mas dá para jogar assim também
         </div>
       )}
@@ -1528,8 +1532,14 @@ class Engine {
     const screen = this.hooks.getScreen();
     const aspect = this.camera.aspect || 1.7;
     const portrait = aspect < 1;
-    // Altura visível: paisagem ~11u (herói ~14% da tela), retrato ~15u
-    const visibleH = portrait ? 15 : 11;
+    // Altura visível: paisagem ~11u (herói ~14% da tela). Retrato 13–14u
+    // conforme o aspecto (tela mais estreita vê um pouco mais de altura para
+    // não perder largura jogável): herói maior/legível, sem céu vazio enorme.
+    const visibleH = portrait ? clamp(15.5 - aspect * 3.5, 13, 14) : 11;
+    // Offset vertical da câmera sobre o jogador: no retrato ~3,4u põe a linha
+    // do chão a ~25% da base (0,5 − offset/visibleH), com os controles
+    // majoritariamente abaixo dela; paisagem mantém os 2,9u de sempre.
+    const camYOffset = portrait ? visibleH * 0.25 : 2.9;
     const dist = visibleH / (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)));
     let targetX: number, targetY: number;
     if (screen === 'menu') {
@@ -1540,7 +1550,7 @@ class Engine {
     } else {
       const lookahead = this.player.facing * (portrait ? 1.3 : 2.1) + clamp(this.player.vx * 0.14, -1, 1);
       targetX = this.player.x + lookahead;
-      targetY = clamp(this.player.y + 2.9, 2.9, 11);
+      targetY = clamp(this.player.y + camYOffset, camYOffset, 11);
       const dead = 1.1;
       if (Math.abs(targetX - this.camX) > dead) {
         this.camX = damp(this.camX, targetX + Math.sign(targetX - this.camX) * -0, 5.2, dt);
