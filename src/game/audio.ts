@@ -226,7 +226,7 @@ export class GameAudio {
     src.start(at); src.stop(at + dur + 0.02);
   }
 
-  sfx(name: 'jump' | 'coin' | 'stomp' | 'hurt' | 'fire' | 'spring' | 'crate' | 'checkpoint' | 'clear' | 'over' | 'click' | 'bossHit' | 'rpsWin' | 'rpsLose', combo = 0): void {
+  sfx(name: 'jump' | 'coin' | 'stomp' | 'hurt' | 'fire' | 'spring' | 'crate' | 'checkpoint' | 'clear' | 'over' | 'click' | 'bossHit' | 'rpsWin' | 'rpsLose' | 'slip' | 'gong' | 'splash', combo = 0): void {
     this.ensure();
     if (!this.ctx || !this.master || document.hidden) return;
     const now = this.ctx.currentTime;
@@ -257,6 +257,14 @@ export class GameAudio {
         this.tone(330, now + 0.84, 1, 0.18, 'triangle', this.master, -0.25);
         this.tone(82, now + 0.84, 1, 0.16, 'sine', this.master);
         break;
+      case 'slip': this.tone(950, now, 0.3, 0.15, 'sine', this.master, -1.7); break;
+      case 'gong': // panela: parciais que não combinam, como metal
+        this.tone(196, now, 1.3, 0.2, 'sine', this.master);
+        this.tone(541, now, 0.8, 0.09, 'sine', this.master);
+        this.tone(1058, now, 0.4, 0.05, 'sine', this.master);
+        this.noise(now, 0.08, 0.12, 'bandpass', 2600, this.master);
+        break;
+      case 'splash': this.noise(now, 0.24, 0.13, 'bandpass', 1100, this.master); this.tone(420, now, 0.12, 0.06, 'sine', this.master, -1); break;
       case 'click': this.tone(660, now, 0.07, 0.1, 'sine', this.master); break;
       case 'bossHit': this.tone(160, now, 0.2, 0.26, 'sawtooth', this.master, -0.6); this.noise(now, 0.12, 0.12, 'bandpass', 700, this.master); break;
       case 'rpsWin': [659, 784, 1046].forEach((f, i) => this.tone(f, now + i * 0.1, 0.26, 0.16, 'triangle', this.master)); break;

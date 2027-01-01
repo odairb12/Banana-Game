@@ -267,6 +267,7 @@ export default function Game() {
                 <li>A casca é sua vida. Sem casca, um golpe e você vira vitamina.</li>
                 <li>CASCA derruba bicho, faz o abacaxi escorregar e dá um pulo no ar.</li>
                 <li>Verde quebra caixa, madura pula mais, pintada corre e pontua x3.</li>
+                <li>Casca no chão derruba qualquer um. Chute a melancia, bata na panela.</li>
               </ul>
             </div>
             <div className="flex flex-col items-center gap-3">
@@ -286,7 +287,7 @@ export default function Game() {
                   const open = n <= progress.unlocked;
                   return (
                     <button key={n} disabled={!open} onClick={() => play(n)} aria-label={`Fase ${n}: ${level.name}`} title={level.name}
-                      className={`h-14 w-14 rounded-2xl border-2 font-black ${open ? 'border-white bg-white text-emerald-900' : 'border-white/30 bg-black/65 text-white/80'}`}>
+                      className={`h-12 w-12 rounded-2xl border-2 font-black ${open ? (n > 10 ? 'border-indigo-200 bg-indigo-900 text-white' : 'border-white bg-white text-emerald-900') : 'border-white/30 bg-black/65 text-white/80'}`}>
                       <div className="text-lg leading-none">{open ? n : '🔒'}</div>
                       <div className="text-[11px] leading-tight text-amber-700">{'★'.repeat(progress.stars[i])}</div>
                     </button>

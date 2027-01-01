@@ -8,8 +8,9 @@ import type { Player, Solid, StepEnv } from './physics.ts';
 import type { Course, Gift } from './courses.ts';
 
 export type Stage = 0 | 1 | 2; // verde, madura, pintada
-export type PowerId = 'star' | 'wings' | 'magnet' | 'endless' | 'shield';
+export type PowerId = 'star' | 'wings' | 'magnet' | 'endless' | 'shield' | 'turbo';
 export const POWERS: Record<PowerId, { icon: string; name: string; secs: number }> = {
+  turbo: { icon: '🌶️', name: 'Pimenta: turbo!', secs: 5 },
   star: { icon: '⭐', name: 'Casca Dourada: invencível', secs: 10 },
   wings: { icon: '⏫', name: 'Pulo extra', secs: 30 },
   magnet: { icon: '🧲', name: 'Ímã de bananas', secs: 20 },
@@ -30,6 +31,9 @@ export interface Enemy {
   phase: number; boss: boolean; radius: number; flash: number;
   /** Intervalo depois de levar um golpe: não toma outro nem machuca você. */
   guard: number;
+  /** Escorregando (bate nos outros) e tonto (não machuca). */
+  slide: number;
+  stun: number;
 }
 export interface Peel { x: number; y: number; vx: number; vy: number; life: number; onGround: boolean; dead: boolean }
 export interface Trap { x: number; y: number; alive: boolean; taught: boolean; drop: number }
@@ -37,13 +41,17 @@ export interface Coin { x: number; y: number; taken: boolean }
 export interface CrateState { x: number; y: number; gift: Gift; opened: boolean; bounce: number }
 export interface SpringState { x: number; y: number; squash: number }
 export interface Pickup { x: number; y: number; taken: boolean }
+/** Casca ou pimenta no chão: some ao ser usada e volta depois. */
+export interface FloorItem { x: number; y: number; back: number }
+export interface Melon { x: number; y: number; vx: number; vy: number; homeX: number; homeY: number; gone: number }
+export interface Pan { x: number; y: number; ring: number; cool: number }
 export interface Pineapple { x: number; y: number; stun: number; partner: boolean; throwIn: number }
 
 export type SimEvent =
   | { type: 'jump' | 'doubleJump' | 'peel' | 'noPeel' | 'spring' | 'checkpoint' | 'clear' | 'pineSlip' | 'bossDown' }
   | { type: 'land'; power: number }
   | { type: 'coin'; x: number; y: number; combo: number }
-  | { type: 'crate' | 'stomp' | 'kill' | 'trapBreak' | 'bossHit' | 'pickup' | 'echoBounce'; x: number; y: number }
+  | { type: 'crate' | 'stomp' | 'kill' | 'trapBreak' | 'bossHit' | 'pickup' | 'echoBounce' | 'slip' | 'kick' | 'gong' | 'splash' | 'swim'; x: number; y: number }
   | { type: 'hit'; fell: boolean }
   | { type: 'over'; reason: string }
   | { type: 'msg'; text: string; secs: number };
@@ -59,6 +67,10 @@ export function hotPhase(s: Solid, t: number): 'off' | 'warn' | 'on' {
   const u = (t + s.hot.offset) % s.hot.period;
   if (u >= s.hot.period - s.hot.on) return 'on';
   return u >= s.hot.period - s.hot.on - 0.7 ? 'warn' : 'off';
+}
+
+export function ventOn(v: { period: number; on: number; offset: number }, t: number): boolean {
+  return (t + v.offset) % v.period < v.on;
 }
 
 export function windAt(course: Course, x: number, t: number): number {
@@ -140,6 +152,15 @@ export class Sim {
   private wingUsed = false;
   readonly assist: boolean;
   private airJumps = 0;
+  slips: FloorItem[] = [];
+  peppers: FloorItem[] = [];
+  melons: Melon[] = [];
+  pans: Pan[] = [];
+  /** Escorregão da banana em andamento. */
+  slipping = 0;
+  private slipDir = 1;
+  private wet = false;
+  private tipsToy = new Set<string>();
   /** Onde o eco está agora (null: sem eco). */
   echo: EchoSample | null = null;
   private echoTrack: EchoSample[] | null = null;
@@ -172,6 +193,10 @@ export class Sim {
     this.springs = course.springs.map((s) => ({ ...s, squash: 0 }));
     this.pickups = course.peels.map((p) => ({ ...p, taken: false }));
     this.spawnEnemies();
+    this.slips = (course.slips ?? []).map((p) => ({ ...p, back: 0 }));
+    this.peppers = (course.peppers ?? []).map((p) => ({ ...p, back: 0 }));
+    this.melons = (course.melons ?? []).map((p) => ({ ...p, vx: 0, vy: 0, homeX: p.x, homeY: p.y, gone: 0 }));
+    this.pans = (course.pans ?? []).map((p) => ({ ...p, ring: 0, cool: 0 }));
     for (const x of opts.learned ?? []) {
       if (this.traps.length >= 3) break;
       const y = trapSpot(course, x, this.traps);
@@ -224,19 +249,172 @@ export class Sim {
     this.emit({ type: 'echoBounce', x: e.x, y: e.y + 1 });
   }
 
+  private tell(key: string, text: string): void {
+    if (this.tipsToy.has(key)) return;
+    this.tipsToy.add(key);
+    this.say(text, 2.6);
+  }
+
+  private floorAt(x: number, y: number): boolean {
+    return this.course.solids.some((s) => Math.abs(x - s.x) <= s.w / 2 && Math.abs(s.y - y) < 0.25);
+  }
+
+  private slipPlayer(x: number, y: number): void {
+    const p = this.player;
+    this.slipping = 0.55;
+    this.slipDir = p.vx < -0.5 ? -1 : p.vx > 0.5 ? 1 : p.facing;
+    this.combo = 0;
+    this.emit({ type: 'slip', x, y });
+    this.tell('slip', 'Escorregou! Bata nos bichos ou pule para ir longe');
+  }
+
+  private slide(e: Enemy, dir: number): void {
+    e.stun = 0;
+    e.slide = 0.9;
+    e.dir = dir || e.dir || 1;
+  }
+
+  /** Casca no chão: qualquer um que pisa escorrega. Devolve true se alguém pisou. */
+  private stepOnPeel(x: number, y: number): boolean {
+    const p = this.player;
+    const protectedNow = this.powers.has('star') || this.powers.has('turbo');
+    if (!protectedNow && this.slipping <= 0 && p.grounded && Math.abs(p.x - x) < 0.45 && Math.abs(p.y - y) < 0.3) {
+      this.slipPlayer(x, y);
+      return true;
+    }
+    for (const e of this.enemies) {
+      if (!e.alive || e.fly || e.slide > 0 || e.guard > 0 || Math.abs(e.x - x) > e.radius + 0.1 || Math.abs(e.y - y) > 0.4) continue;
+      if (e.boss) this.damage(e);
+      else this.slide(e, e.dir);
+      this.emit({ type: 'slip', x, y });
+      return true;
+    }
+    const pine = this.pine;
+    if (pine && !pine.partner && pine.stun <= 0 && Math.abs(pine.x - x) < 0.5 && Math.abs(pine.y - y) < 0.5 && pine.x < this.course.goal.x - 0.5) {
+      pine.stun = 2.4;
+      this.gain(300);
+      this.emit({ type: 'pineSlip' });
+      this.say('O abacaxi escorregou! Pegue agora', 2);
+      return true;
+    }
+    return false;
+  }
+
+  private gong(pan: Pan): void {
+    pan.cool = 1.5;
+    pan.ring = 1;
+    for (const e of this.enemies) {
+      if (e.alive && Math.abs(e.x - pan.x) < 9) e.stun = e.boss ? 1.5 : 4;
+    }
+    this.emit({ type: 'gong', x: pan.x, y: pan.y + 0.5 });
+    this.tell('gong', 'BONG! Bichos tontos: encoste para chutar');
+  }
+
+  private stepToys(dt: number): void {
+    const c = this.course;
+    const p = this.player;
+    for (const s of this.slips) {
+      if (s.back > 0) s.back -= dt;
+      else if (this.stepOnPeel(s.x, s.y)) s.back = 7;
+    }
+    for (const pe of this.peels) {
+      if (!pe.onGround || pe.dead) continue;
+      // A casca que você joga também fica no chão esperando alguém pisar.
+      if (pe.life < 10.5 && this.stepOnPeel(pe.x, pe.y)) pe.dead = true;
+    }
+    for (const s of this.peppers) {
+      if (s.back > 0) { s.back -= dt; continue; }
+      if (Math.abs(p.x - s.x) < 0.75 && Math.abs(p.y - s.y) < 1) {
+        s.back = 15;
+        this.powers.set('turbo', POWERS.turbo.secs);
+        this.emit({ type: 'pickup', x: s.x, y: s.y + 0.4 });
+        this.say('🌶️ Turbo! Atropele os bichos', 2.4);
+      }
+    }
+    for (const pan of this.pans) {
+      pan.cool = Math.max(0, pan.cool - dt);
+      pan.ring = Math.max(0, pan.ring - dt * 1.5);
+      if (pan.cool > 0) continue;
+      if (p.vy < -1 && Math.abs(p.x - pan.x) < 0.75 && p.y > pan.y - 0.1 && p.y < pan.y + 0.65) {
+        p.vy = PHYS.stompBounce * 1.15;
+        this.bounce = true;
+        this.gong(pan);
+        continue;
+      }
+      const hit = (x: number, y: number) => Math.abs(x - pan.x) < 0.75 && Math.abs(y - pan.y) < 0.9;
+      if (this.peels.some((pe) => !pe.dead && !pe.onGround && hit(pe.x, pe.y)) ||
+          this.melons.some((m) => m.gone <= 0 && Math.abs(m.vx) > 3 && hit(m.x, m.y))) this.gong(pan);
+    }
+    for (const m of this.melons) this.stepMelon(m, dt);
+  }
+
+  private stepMelon(m: Melon, dt: number): void {
+    const c = this.course;
+    const p = this.player;
+    const reset = () => { m.gone = 0; m.x = m.homeX; m.y = m.homeY; m.vx = 0; m.vy = 0; };
+    const vanish = () => { m.gone = 5; m.vx = 0; m.vy = 0; };
+    if (m.gone > 0) {
+      m.gone -= dt;
+      if (m.gone <= 0) reset();
+      return;
+    }
+    const prevY = m.y;
+    m.vy -= 22 * dt;
+    m.x += m.vx * dt;
+    m.y += m.vy * dt;
+    for (const s of c.solids) {
+      if (Math.abs(m.x - s.x) > s.w / 2) continue;
+      if (m.vy <= 0 && prevY >= s.y - 0.05 && m.y <= s.y) {
+        m.y = s.y;
+        m.vy = 0;
+        m.vx *= Math.max(0, 1 - 0.7 * dt);
+        if (Math.abs(m.vx) < 0.6) m.vx = 0;
+      } else if (!s.oneWay && m.y < s.y - 0.4 && m.y > s.y - s.h) {
+        m.x = m.vx > 0 ? s.x - s.w / 2 - 0.02 : s.x + s.w / 2 + 0.02; // bate e volta
+        m.vx = -m.vx * 0.55;
+      }
+    }
+    if (m.y < c.killY) { vanish(); return; }
+    if (Math.abs(m.vx) < 0.6 && m.vy === 0 && Math.abs(m.x - m.homeX) > 10) { vanish(); return; }
+    if (Math.abs(p.x - m.x) < 0.85 && p.y < m.y + 1 && p.y + PHYS.height > m.y && Math.abs(m.vx) < 2) {
+      if (p.vy < -2 && p.y > m.y + 0.45) {
+        p.vy = PHYS.jumpVel;
+        this.bounce = true;
+        this.emit({ type: 'spring' });
+      } else {
+        const dir = p.x < m.x ? 1 : -1;
+        m.vx = dir * 11;
+        this.emit({ type: 'kick', x: m.x, y: m.y + 0.4 });
+        this.tell('melon', 'Melancia rolando: ela derruba os bichos');
+      }
+    }
+    if (Math.abs(m.vx) <= 3) return;
+    for (const e of this.enemies) {
+      if (!e.alive || e.guard > 0) continue;
+      if (Math.abs(e.x - m.x) > e.radius + 0.5 || Math.abs(e.y + e.radius - (m.y + 0.45)) > e.radius + 0.6) continue;
+      this.damage(e);
+      if (e.boss) vanish();
+    }
+    for (const tr of this.traps) {
+      if (!tr.alive || Math.abs(tr.x - m.x) > 0.9 || Math.abs(tr.y - m.y) > 0.8) continue;
+      tr.alive = false;
+      this.emit({ type: 'trapBreak', x: tr.x, y: tr.y + 0.4 });
+    }
+  }
+
   private spawnEnemies(): void {
     const c = this.course;
     this.enemies = c.enemies.map((s, i) => ({
       x: s.x, y: s.y, baseY: s.y, dir: i % 2 ? 1 : -1,
       minX: s.x - s.patrol, maxX: s.x + s.patrol, hp: s.hp, maxHp: s.hp, alive: true,
-      kind: s.kind, fly: !!s.fly, hop: !!s.hop, phase: i * 1.7, boss: false, radius: 0.55, flash: 0, guard: 0,
+      kind: s.kind, fly: !!s.fly, hop: !!s.hop, phase: i * 1.7, boss: false, radius: 0.55, flash: 0, guard: 0, slide: 0, stun: 0,
     }));
     this.boss = null;
     if (c.boss) {
       this.boss = {
         x: c.boss.x, y: c.boss.y, baseY: c.boss.y, dir: -1, minX: c.boss.x - 6, maxX: c.goal.x - 3,
         hp: c.boss.hp, maxHp: c.boss.hp, alive: true, kind: c.boss.kind, fly: false, hop: false,
-        phase: 0, boss: true, radius: 0.55 * c.boss.scale, flash: 0, guard: 0,
+        phase: 0, boss: true, radius: 0.55 * c.boss.scale, flash: 0, guard: 0, slide: 0, stun: 0,
       };
       this.enemies.push(this.boss);
     }
@@ -283,6 +461,7 @@ export class Sim {
       // A queda já vira eco: quem caiu no buraco ganha um degrau em cima dele.
       this.playEcho(this.takeEcho() ?? this.echoTrack);
       this.track = [];
+      this.slipping = 0;
       p.x = this.respawn.x; p.y = this.respawn.y + 0.2; p.vx = 0; p.vy = 0; p.standingOn = null; p.grounded = false;
       this.waterStart = null; this.waterY = null;
       if (this.chaserX !== null) this.chaserX = p.x - 10;
@@ -298,6 +477,7 @@ export class Sim {
   continueFromCheckpoint(): void {
     this.status = 'playing';
     this.overReason = '';
+    this.slipping = 0;
     this.playEcho(this.takeEcho() ?? this.echoTrack);
     this.track = [];
     this.layers = 3;
@@ -400,8 +580,46 @@ export class Sim {
       if (input.jumpHeld && p.vy < -3.5) p.vy = -3.5; // planando
     }
 
+    let move = input.move;
+    if (this.slipping > 0) {
+      this.slipping -= dt;
+      move = this.slipDir;
+      env.speed = (env.speed ?? 1) * 1.75;
+    }
+    if (this.powers.has('turbo')) env.speed = (env.speed ?? 1) * 1.45;
+    const pool = c.pools?.find((w) => p.x > w.x1 && p.x < w.x2 && p.y < w.y);
+    if (!!pool !== this.wet) {
+      this.wet = !!pool;
+      if (Math.abs(p.vy) > 2) this.emit({ type: 'splash', x: p.x, y: pool?.y ?? p.y });
+    }
+    if (pool) {
+      env.gravity = (env.gravity ?? 1) * 0.35;
+      env.speed = (env.speed ?? 1) * 0.72;
+      if (input.jumpPressed) { // braçada: dá para repetir
+        p.vy = PHYS.jumpVel * 0.85;
+        this.bounce = true;
+        jumpPressed = false;
+        this.emit({ type: 'swim', x: p.x, y: p.y });
+        this.tell('swim', 'Nadando! Toque PULAR para sair da água');
+      }
+    }
+    for (const v of c.vents ?? []) {
+      if (!ventOn(v, this.t) || Math.abs(p.x - v.x) > 0.85 || p.y < v.y - 0.1 || p.y > v.y + v.height) continue;
+      p.vy = Math.min(p.vy + 75 * dt, 10);
+      p.grounded = false;
+      p.standingOn = null;
+      this.bounce = true;
+      this.tell('vent', 'Jato de vapor: suba!');
+    }
+
     if (p.vy <= 0) this.bounce = false;
-    stepPlayer(p, { move: input.move, jumpPressed, jumpHeld: input.jumpHeld || this.bounce, run: input.run }, c.solids, dt, env);
+    stepPlayer(p, { move, jumpPressed, jumpHeld: input.jumpHeld || this.bounce, run: input.run }, c.solids, dt, env);
+    if (pool && p.y < pool.y - 0.75) p.vy = Math.max(-3, Math.min(p.vy + 40 * dt, 3.5)); // boia
+    if (this.slipping > 0 && p.grounded) {
+      // Escorrega, mas não cai da beirada por causa do escorregão.
+      if (this.floorAt(p.x + this.slipDir * 0.7, p.y)) p.vx = this.slipDir * 9.5;
+      else { this.slipping = 0; p.vx = 0; }
+    }
     if (p.grounded) { this.airUsed = false; this.wingUsed = false; this.airJumps = 0; }
     if (p.justJumped) { this.jumped = true; this.emit({ type: 'jump' }); }
     if (p.justLanded > 0) {
@@ -420,6 +638,7 @@ export class Sim {
     this.stepEnemies(dt);
     this.stepPeels(dt);
     this.stepThings(dt);
+    this.stepToys(dt);
     this.stepHazards(dt);
     if (this.status !== 'playing') return this.events;
 
@@ -465,6 +684,33 @@ export class Sim {
       e.flash = Math.max(0, e.flash - dt * 4);
       e.guard = Math.max(0, e.guard - dt);
       if (Math.abs(e.x - p.x) > 26) continue;
+      if (e.slide > 0) {
+        // Escorregando: vira bola de boliche e pode cair no buraco.
+        e.slide -= dt;
+        e.x += e.dir * 8 * dt;
+        const floor = groundAt(this.course, e.x);
+        if (floor === null || floor < e.baseY - 0.4) { e.hp = 1; this.damage(e); continue; }
+        for (const other of this.enemies) {
+          if (other === e || !other.alive || other.guard > 0) continue;
+          if (Math.abs(other.x - e.x) < e.radius + other.radius && Math.abs(other.y - e.y) < 1) this.damage(other);
+        }
+        if (e.slide <= 0) { e.minX = e.x - 1.5; e.maxX = e.x + 1.5; this.damage(e); }
+        continue;
+      }
+      if (e.stun > 0) {
+        e.stun -= dt;
+        if (e.guard > 0 || Math.abs(p.x - e.x) >= e.radius + 0.36 || Math.abs(p.y + 0.55 - (e.y + e.radius)) >= e.radius + 0.55) continue;
+        if (isStomp(p, e.y, e.radius)) {
+          this.damage(e);
+          p.vy = PHYS.stompBounce;
+          p.grounded = false;
+          this.bounce = true;
+        } else if (!e.boss && !e.fly) {
+          this.slide(e, Math.sign(e.x - p.x) || p.facing);
+          this.emit({ type: 'kick', x: e.x, y: e.y + e.radius });
+        }
+        continue;
+      }
       const attracted = this.stage === 2 && !e.boss && Math.abs(p.x - e.x) < 6;
       const speed = e.boss ? 2.1 : 1.5;
       if (e.boss) {
@@ -487,7 +733,9 @@ export class Sim {
       const dx = p.x - e.x;
       const dy = p.y + 0.55 - (e.y + e.radius);
       if (Math.abs(dx) >= e.radius + 0.36 || Math.abs(dy) >= e.radius + 0.55) continue;
-      if (this.powers.has('star')) { e.hp = 1; this.damage(e); }
+      if (this.powers.has('turbo') && !e.boss) { e.hp = 1; this.damage(e); }
+      else if (this.powers.has('star')) { e.hp = 1; this.damage(e); }
+      else if (this.slipping > 0) this.damage(e); // carrinho: o escorregão derruba
       else if (isStomp(p, e.y, e.radius)) {
         this.damage(e);
         p.vy = PHYS.stompBounce;
@@ -511,7 +759,7 @@ export class Sim {
         pe.y += pe.vy * dt;
         for (const s of c.solids) {
           if (Math.abs(pe.x - s.x) <= s.w / 2 && pe.vy < 0 && prevY >= s.y && pe.y <= s.y) {
-            pe.y = s.y; pe.onGround = true; pe.vx = 0; pe.vy = 0; break;
+            pe.y = s.y; pe.onGround = true; pe.vx = 0; pe.vy = 0; pe.life = 11; break;
           }
         }
         if (pe.y < c.killY) pe.dead = true;
@@ -520,7 +768,8 @@ export class Sim {
         if (pe.dead || !e.alive || e.guard > 0) continue;
         if (Math.abs(pe.x - e.x) < e.radius + 0.35 && Math.abs(pe.y - (e.y + e.radius)) < e.radius + 0.6) {
           pe.dead = true;
-          this.damage(e);
+          if (pe.onGround && !e.boss && !e.fly) this.slide(e, e.dir);
+          else this.damage(e);
         }
       }
       for (const tr of this.traps) {

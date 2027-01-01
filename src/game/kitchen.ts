@@ -51,8 +51,21 @@ function rng(seed: number): () => number {
   };
 }
 
+/** Turno da noite (fases 11 a 20): a mesma cozinha com luz de madrugada. */
+function night(day: Palette): Palette {
+  const blend = (color: string, into: string, amount: number) => `#${new THREE.Color(color).lerp(new THREE.Color(into), amount).getHexString()}`;
+  return {
+    ...day,
+    sky: blend(day.sky, '#1e2a5a', 0.7), dusk: blend(day.dusk, '#160f33', 0.5),
+    wall: day.wall.map((c) => blend(c, '#3b4a86', 0.5)),
+    top: blend(day.top, '#4b5aa0', 0.22), front: blend(day.front, '#2c3566', 0.3),
+    sun: blend(day.sun, '#b9c8ff', 0.5), hemi: blend(day.hemi, '#a5b4fc', 0.45),
+    sunI: day.sunI * 0.85, hemiI: day.hemiI * 0.92,
+  };
+}
+
 export function buildKitchen(course: Course): Kitchen {
-  const pal = PALETTES[course.kind];
+  const pal = course.level >= 11 && course.level <= 20 ? night(PALETTES[course.kind]) : PALETTES[course.kind];
   const group = new THREE.Group();
   const platforms = new Map<Solid, THREE.Group>();
   const hot = new Map<Solid, THREE.MeshLambertMaterial>();

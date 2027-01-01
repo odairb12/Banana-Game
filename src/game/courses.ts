@@ -1,4 +1,4 @@
-// As dez cozinhas do Sem Casca. Cada fase tem uma mecânica própria e nenhum
+// As vinte cozinhas do Sem Casca (11 a 20: o turno da noite). Cada fase tem uma mecânica própria e nenhum
 // trecho repetido. Medidas seguras: vãos ≤3,6 e degraus ≤0,85 (pulo ~2,6).
 
 import type { Solid } from './physics.ts';
@@ -14,6 +14,9 @@ export interface Crate { x: number; y: number; gift: Gift }
 export interface Point { x: number; y: number }
 export interface Tip { x: number; text: string }
 
+export interface Pool { x1: number; x2: number; y: number }
+export interface Vent { x: number; y: number; height: number; period: number; on: number; offset: number }
+
 export interface Course {
   level: number; kind: WorldKind; name: string; subtitle: string;
   solids: Solid[]; coins: Point[]; enemies: EnemySpawn[]; crates: Crate[];
@@ -25,6 +28,9 @@ export interface Course {
   /** Segundos até passar do ponto, e velocidade do amadurecimento. */
   ripeSeconds: number; ripeRate: number;
   gravity: number;
+  /** Física e brinquedos (ver `toys.ts`). */
+  pools?: Pool[]; vents?: Vent[];
+  slips?: Point[]; melons?: Point[]; pans?: Point[]; peppers?: Point[];
   water?: { x1: number; x2: number; from: number; to: number; speed: number };
   wind?: { x1: number; x2: number; force: number; period: number }[];
   chaser?: { startX: number; speed: number };
@@ -281,6 +287,181 @@ const SPECS: Spec[] = [
       return { checkpoint, chaser: { startX: checkpoint.x, speed: 4.1 }, partner: true };
     },
   },
+  // ---------- Turno da noite (11 a 20)
+  {
+    kind: 'feira', name: 'Feira da Madrugada', subtitle: 'Trampolim atrás de trampolim', ripe: 110,
+    build: (b) => {
+      ground(b, 9); enemy(b, 3); spring(b, 1.2); shelf(b, 1.8, 4.6, 4);
+      gap(b, 3.4); ground(b, 7); crate(b, 3.5, 'casca'); spring(b, 1.2); shelf(b, 2, 4.8, 3.4); shelf(b, 6.4, 5.6, 3);
+      gap(b, 3.6); ground(b, 8); enemy(b, 4, { hop: true });
+      moving(b, 8); ground(b, 8); enemy(b, 4, { fly: true }); peel(b, 6);
+      const checkpoint = mark(b, 2.5);
+      stairs(b, 3); ground(b, 6); spring(b, 3); shelf(b, 0, 4.6, 4);
+      gap(b, 3.4, -2.55); ground(b, 7); enemy(b, 3.5);
+      moving(b, 7, 'y'); ground(b, 7); crate(b, 3.5, 'magnet');
+      gap(b, 3.6); ground(b, 13); enemy(b, 8, { hop: true }); enemy(b, 3.5, { fly: true });
+      return { checkpoint };
+    },
+  },
+  {
+    kind: 'pia', name: 'O Ralo', subtitle: 'Sabão no chão e a água subindo', ripe: 110,
+    build: (b) => {
+      ground(b, 9); enemy(b, 3.5);
+      gap(b, 3); ground(b, 9, 0, { ice: true }); enemy(b, 4);
+      gap(b, 3.2); ground(b, 8); peel(b, 5); crate(b, 2, 'casca');
+      const checkpoint = mark(b, 5);
+      door(b, 2.6);
+      const x1 = b.x;
+      stairs(b, 3); ground(b, 4, 0, { ice: true }); stairs(b, 2); ground(b, 5); enemy(b, 2.5, { fly: true });
+      gap(b, 2.8); ground(b, 3.5, 0.6); gap(b, 2.6); ground(b, 3.5, 0.8); crate(b, 1.75, 'wings');
+      moving(b, 7); ground(b, 5, 0, { ice: true }); stairs(b, 2); ground(b, 7);
+      const x2 = b.x;
+      gap(b, 3, -2.55); ground(b, 7); enemy(b, 3.5, { hop: true });
+      gap(b, 3, -2.55); ground(b, 7); crate(b, 3.5, 'star');
+      gap(b, 3, -1.7); ground(b, 12); enemy(b, 7); enemy(b, 3.5);
+      return { checkpoint, water: { x1, x2, from: -4, to: 7, speed: 0.36 } };
+    },
+  },
+  {
+    kind: 'geladeira', name: 'O Congelador', subtitle: 'Gelo e ventania', ripeRate: 0.4, ripe: 90,
+    build: (b) => {
+      ground(b, 9); enemy(b, 3.5);
+      const w1 = b.x;
+      gap(b, 2.8); ground(b, 9, 0, { ice: true }); enemy(b, 4);
+      gap(b, 3); ground(b, 7); crate(b, 3.5, 'casca'); shelf(b, -3.5, 2.4, 3.4);
+      gap(b, 2.6); ground(b, 10, 0, { ice: true }); enemy(b, 5, { hop: true });
+      const w2 = b.x;
+      stairs(b, 2); ground(b, 7);
+      const checkpoint = mark(b, 5);
+      door(b, 2);
+      moving(b, 8); ground(b, 6, 0, { ice: true });
+      const w3 = b.x;
+      gap(b, 2.8); ground(b, 7, 0, { ice: true }); enemy(b, 3.5);
+      stairs(b, 2, false, { ice: true }); ground(b, 8); peel(b, 5);
+      gap(b, 3); ground(b, 8, 0, { ice: true }); enemy(b, 4, { fly: true });
+      const w4 = b.x;
+      gap(b, 2.8); ground(b, 13); enemy(b, 8); enemy(b, 4);
+      return { checkpoint, wind: [{ x1: w1, x2: w2, force: -1.8, period: 4.5 }, { x1: w3, x2: w4, force: 2.2, period: 4 }] };
+    },
+  },
+  {
+    kind: 'frigideira', name: 'A Churrasqueira', subtitle: 'Chapa quente e esteira', ripe: 110,
+    build: (b) => {
+      const hot = (offset: number): SolidOpts => ({ hot: { period: 3.6, on: 1.2, offset } });
+      ground(b, 9); enemy(b, 3.5);
+      ground(b, 3.4, 0, hot(0)); ground(b, 6, 0, { belt: -1.6 }); crate(b, 3, 'casca');
+      ground(b, 3.4, 0, hot(1.2)); ground(b, 5); enemy(b, 2.5, { patrol: 1.2 });
+      gap(b, 3); ground(b, 6, 0, { belt: 2 }); gap(b, 2.6); ground(b, 3, 0, hot(0.6)); gap(b, 2.4); ground(b, 8); peel(b, 4);
+      const checkpoint = mark(b, 5);
+      door(b, 2);
+      stairs(b, 3); ground(b, 6, 0, { belt: -2 }); enemy(b, 3);
+      moving(b, 8); ground(b, 5); ground(b, 3.4, 0, hot(1.8)); ground(b, 5); crate(b, 2.5, 'star');
+      gap(b, 3, -2.55); ground(b, 6); spring(b, 3); shelf(b, 1.5, 4.6, 4);
+      ground(b, 3.4, 0, hot(0)); ground(b, 4); ground(b, 3.4, 0, hot(1.2)); ground(b, 13); enemy(b, 7); enemy(b, 3.5, { hop: true });
+      return { checkpoint };
+    },
+  },
+  {
+    kind: 'varal', name: 'Temporal no Varal', subtitle: 'Vento forte dos dois lados', ripe: 110,
+    build: (b) => {
+      ground(b, 9); enemy(b, 3.5, { fly: true });
+      const w1 = b.x;
+      gap(b, 2.8); ground(b, 4.5); gap(b, 3); ground(b, 4.5); crate(b, 2, 'wings');
+      gap(b, 2.6); ground(b, 6); enemy(b, 3);
+      const w2 = b.x;
+      moving(b, 8); ground(b, 6); peel(b, 3);
+      const checkpoint = mark(b, 4);
+      door(b, 1.8);
+      const w3 = b.x;
+      stairs(b, 3); ground(b, 5); moving(b, 7, 'y'); ground(b, 5); crate(b, 2.5, 'casca');
+      gap(b, 3.4, -2.55); ground(b, 6); enemy(b, 3, { fly: true });
+      shelf(b, 1.8, 1.5, 2.4); shelf(b, 5.4, 2.4, 2.4); gap(b, 7.4, 0, false); ground(b, 6);
+      const w4 = b.x;
+      gap(b, 3); ground(b, 14); enemy(b, 9); enemy(b, 4, { fly: true });
+      return { checkpoint, wind: [{ x1: w1, x2: w2, force: -2.6, period: 4.2 }, { x1: w3, x2: w4, force: 2.8, period: 3.8 }] };
+    },
+  },
+  {
+    kind: 'liquidificador', name: 'Turbo no Liquidificador', subtitle: 'Fuga no gelo', ripe: 100,
+    build: (b) => {
+      ground(b, 16); crate(b, 5, 'shield');
+      gap(b, 2.6); ground(b, 10, 0, { ice: true }); enemy(b, 4, { patrol: 1.2 });
+      gap(b, 3); ground(b, 9); peel(b, 5); crate(b, 2, 'casca');
+      stairs(b, 2); ground(b, 9, 0, { ice: true }); enemy(b, 4);
+      gap(b, 3.2, -1.7); ground(b, 10); spring(b, 5); shelf(b, -2, 4.6, 4);
+      const checkpoint = mark(b, 3);
+      gap(b, 3.4); ground(b, 8, 0, { belt: 2.4 }); stairs(b, 3); ground(b, 7);
+      gap(b, 3, -2.55); ground(b, 10, 0, { ice: true }); crate(b, 6, 'star'); enemy(b, 3);
+      moving(b, 7); ground(b, 9); peel(b, 4);
+      gap(b, 3.4); ground(b, 16);
+      return { checkpoint, chaser: { startX: 5, speed: 4.05 } };
+    },
+  },
+  {
+    kind: 'mercado', name: 'A Esteira Maluca', subtitle: 'Para lá e para cá', ripe: 110,
+    build: (b) => {
+      ground(b, 9); enemy(b, 3.5);
+      ground(b, 7, 0, { belt: 3 }); ground(b, 7, 0, { belt: -3 }); enemy(b, 3.5); crate(b, 5, 'casca');
+      gap(b, 3); ground(b, 6, 0, { belt: -2.4 }); gap(b, 2.8); ground(b, 8, 0, { belt: 2.8 }); enemy(b, 4, { hop: true });
+      stairs(b, 3, true, { belt: -1.6 }); ground(b, 7);
+      const checkpoint = mark(b, 3.5);
+      door(b, 1.6);
+      moving(b, 8); ground(b, 6, 0, { belt: 3 }); peel(b, 3);
+      moving(b, 7, 'y'); ground(b, 6, 0, { belt: -3 }); crate(b, 3, 'magnet');
+      gap(b, 3.2); ground(b, 7); stairs(b, 3, false, { belt: 2 }); ground(b, 13); enemy(b, 8); enemy(b, 4, { fly: true });
+      return { checkpoint };
+    },
+  },
+  {
+    kind: 'fruteira', name: 'A Torre de Frutas', subtitle: 'Suba até o topo', ripe: 130,
+    build: (b) => {
+      ground(b, 9); enemy(b, 3.5);
+      stairs(b, 4); ground(b, 7); enemy(b, 3.5, { patrol: 1.5 }); crate(b, 5, 'casca');
+      spring(b, 1.5); shelf(b, 1.8, 4.6, 3.6); gap(b, 3.4); ground(b, 6);
+      stairs(b, 3); ground(b, 7); peel(b, 4);
+      const checkpoint = mark(b, 3);
+      door(b, 5);
+      moving(b, 7, 'y'); ground(b, 5, 1.4); enemy(b, 2.5, { fly: true });
+      moving(b, 8); ground(b, 6); crate(b, 3, 'wings');
+      stairs(b, 3); ground(b, 7); enemy(b, 3.5, { hop: true });
+      gap(b, 3.4, -2.55); ground(b, 6); gap(b, 3.2, -2.55); ground(b, 6);
+      gap(b, 3, -2.55); ground(b, 14); enemy(b, 9); enemy(b, 4);
+      return { checkpoint };
+    },
+  },
+  {
+    kind: 'lixeira', name: 'O Lixão', subtitle: 'O rei podre voltou maior', ripe: 130,
+    build: (b) => {
+      ground(b, 9); enemy(b, 3.5, { fly: true }); crate(b, 6, 'casca');
+      gap(b, 3.2); ground(b, 8); enemy(b, 4, { hp: 2 });
+      stairs(b, 3); ground(b, 6); peel(b, 3);
+      moving(b, 8); ground(b, 7); enemy(b, 3.5, { hop: true });
+      gap(b, 3.4, -2.55); ground(b, 9); enemy(b, 5); crate(b, 3, 'star');
+      const checkpoint = mark(b, 2);
+      door(b, 7);
+      gap(b, 3.4); ground(b, 7); shelf(b, -3.5, 2.4, 3); moving(b, 7, 'y'); ground(b, 7); enemy(b, 3.5, { fly: true });
+      gap(b, 3); ground(b, 6); crate(b, 3, 'casca');
+      ground(b, 20); crate(b, 17, 'casca'); peel(b, 13);
+      return { checkpoint, boss: { x: b.x - 7, y: b.y, hp: 8, scale: 2.4, kind: 12 } };
+    },
+  },
+  {
+    kind: 'fabrica', name: 'A Fábrica à Noite', subtitle: 'A última fuga', ripe: 130,
+    build: (b) => {
+      ground(b, 10); enemy(b, 3.5);
+      gap(b, 3); ground(b, 7, 0, { belt: -2.2 }); gap(b, 2.8); ground(b, 7, 0, { ice: true }); enemy(b, 3.5);
+      stairs(b, 3); ground(b, 7); enemy(b, 3.5, { fly: true }); crate(b, 5, 'casca');
+      gap(b, 3.4, -2.55); ground(b, 10); spring(b, 5); shelf(b, -2, 4.6, 4); peel(b, 8);
+      const checkpoint = mark(b, 2.5);
+      gap(b, 3); ground(b, 8); crate(b, 4, 'shield');
+      gap(b, 3.4); ground(b, 6, 0, { belt: 2.4 }); stairs(b, 2); ground(b, 6, 0, { ice: true });
+      moving(b, 8); ground(b, 7); peel(b, 3.5); crate(b, 2, 'casca');
+      gap(b, 3, -1.7); ground(b, 9); enemy(b, 4, { patrol: 1.2 });
+      gap(b, 3.6); ground(b, 6); crate(b, 3, 'wings'); stairs(b, 3); ground(b, 8); crate(b, 4, 'star');
+      gap(b, 3.4, -2.55); ground(b, 7, 0, { belt: -1.6 }); gap(b, 3); ground(b, 18);
+      return { checkpoint, chaser: { startX: checkpoint.x, speed: 4.2 }, partner: true };
+    },
+  },
 ];
 
 export const LEVELS = SPECS.map((s) => ({ name: s.name, subtitle: s.subtitle, kind: s.kind }));
@@ -300,7 +481,7 @@ function base(b: Builder) {
 }
 
 export function buildCourse(level: number): Course {
-  level = Number.isFinite(level) ? Math.max(1, Math.min(10, Math.round(level))) : 1;
+  level = Number.isFinite(level) ? Math.max(1, Math.min(SPECS.length, Math.round(level))) : 1;
   const spec = SPECS[level - 1];
   const b = makeBuilder(level);
   const extra = spec.build(b);
@@ -392,7 +573,7 @@ export function buildDailyCourse(date: string): Course {
   }
   floor(10);
   return {
-    ...base(b), level: 11, kind: theme.kind, name: 'Desafio do dia', subtitle: 'A mesma cozinha para todo mundo hoje',
+    ...base(b), level: 99, kind: theme.kind, name: 'Desafio do dia', subtitle: 'A mesma cozinha para todo mundo hoje',
     goal: { x: b.x - 2.2, y: b.y }, checkpoint,
     ripeSeconds: 100, ripeRate: 1, gravity: 1, throws: false, hasPineapple: true,
   };

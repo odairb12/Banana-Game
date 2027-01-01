@@ -6,9 +6,10 @@ import type { Carry, SimEvent } from './sim.ts';
 import { buildCourse, buildDailyCourse, buildMoonCourse, buildPantryCourse } from './courses.ts';
 import { readDaily } from './daily.ts';
 import type { EchoSample } from './echo.ts';
+import { addToys } from './toys.ts';
 import { applyDifficulty, readDifficulty, type Difficulty } from './difficulty.ts';
 
-export const LAST_LEVEL = 10;
+export const LAST_LEVEL = 20;
 export type Hand = 'pedra' | 'papel' | 'tesoura';
 export interface Store { getItem(key: string): string | null; setItem(key: string, value: string): void }
 
@@ -23,8 +24,10 @@ export function readProgress(store: Store) {
     const raw = JSON.parse(store.getItem('banana-stars') ?? '[]');
     if (Array.isArray(raw)) stars = raw.map((n) => Number(n) || 0);
   } catch { /* progresso antigo ou corrompido: começa sem estrelas */ }
+  const unlocked = Math.min(LAST_LEVEL, Math.max(1, num(store.getItem('banana-unlocked'), 1)));
   return {
-    unlocked: Math.min(LAST_LEVEL, Math.max(1, num(store.getItem('banana-unlocked'), 1))),
+    // Quem já tinha zerado as dez primeiras entra direto no turno da noite.
+    unlocked: unlocked === 10 && (stars[9] ?? 0) > 0 ? 11 : unlocked,
     total: Math.max(0, num(store.getItem('banana-total'), 0)),
     stars: Array.from({ length: LAST_LEVEL }, (_, i) => stars[i] ?? 0),
   };
@@ -67,7 +70,7 @@ export class Session {
     this.side = null;
     this.robotUsed = { moon: false, rps: false };
     this.difficulty = readDifficulty(this.store);
-    this.main = new Sim(applyDifficulty(buildCourse(this.level), this.difficulty),
+    this.main = new Sim(addToys(applyDifficulty(buildCourse(this.level), this.difficulty)),
       { ...this.entry, learned: readLessons(this.store, this.level), assist: this.difficulty === 'facil', echo: this.echoFor(`fase-${this.level}`) });
     if (shield) this.main.powers.set('shield', 999);
   }
@@ -94,7 +97,7 @@ export class Session {
     this.side = null;
     this.robotUsed = { moon: false, rps: false };
     this.difficulty = readDifficulty(this.store);
-    this.main = new Sim(applyDifficulty(buildDailyCourse(date), this.difficulty),
+    this.main = new Sim(addToys(applyDifficulty(buildDailyCourse(date), this.difficulty)),
       { ...this.entry, assist: this.difficulty === 'facil', echo: this.echoFor(`dia-${date}`) });
     const saved = readDaily(this.store, date);
     this.store.setItem('banana-daily', JSON.stringify({ ...saved, tries: saved.tries + 1 }));

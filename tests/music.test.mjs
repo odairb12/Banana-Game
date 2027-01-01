@@ -83,7 +83,7 @@ test('o tocador roda todos os temas e efeitos sem erro', async () => {
         for (let i = 0; i < 100; i++) { now += 0.08; tick(); }
       }
     }
-    for (const sfx of ['jump', 'coin', 'stomp', 'hurt', 'fire', 'spring', 'crate', 'checkpoint', 'clear', 'over', 'click', 'bossHit', 'rpsWin', 'rpsLose']) audio.sfx(sfx, 3);
+    for (const sfx of ['jump', 'coin', 'stomp', 'hurt', 'fire', 'spring', 'crate', 'checkpoint', 'clear', 'over', 'click', 'bossHit', 'rpsWin', 'rpsLose', 'slip', 'gong', 'splash']) audio.sfx(sfx, 3);
     audio.setDuck(true);
     audio.setDuck(false);
     audio.stopMusic();

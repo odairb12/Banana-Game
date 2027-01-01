@@ -118,7 +118,7 @@ test('o desenho roda em todas as fases e a banana fica na tela', { skip }, async
 
   page.tick(30);
   assert.equal(screen, 'menu');
-  for (const level of [1, 5, 8, 10]) {
+  for (const level of [1, 5, 8, 10, 13, 15, 19, 20]) {
     engine.play(level);
     page.tick(60);
     const sim = engine.session.sim;
@@ -143,7 +143,7 @@ test('o desenho roda em todas as fases e a banana fica na tela', { skip }, async
     size.clientWidth = w;
     size.clientHeight = h;
     engine.resize();
-    for (let level = 1; level <= 10; level++) {
+    for (let level = 1; level <= 20; level++) {
       engine.play(level);
       const course = engine.session.sim.course;
       engine.setTouch({ move: 1, jump: true, peel: true });

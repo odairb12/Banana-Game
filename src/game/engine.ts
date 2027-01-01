@@ -13,8 +13,9 @@ import {
   type HeroRig, type MonsterRig,
 } from './characters';
 import { buildKitchen, type Kitchen } from './kitchen';
+import { makeMelon, makePan, makePepper, makeVent } from './toys3d';
 import { compact } from './optimize';
-import { POWERS, STAGE_NAMES, groundAt, hotPhase, type Enemy, type PowerId, type Sim, type SimEvent } from './sim';
+import { POWERS, STAGE_NAMES, groundAt, hotPhase, type Enemy, type PowerId, type Sim, type SimEvent, ventOn, windAt } from './sim';
 import { Session, type Hand } from './session';
 
 export type Screen = 'menu' | 'playing' | 'paused' | 'clear' | 'over' | 'robot' | 'rps';
@@ -48,6 +49,7 @@ const damp = (cur: number, target: number, rate: number, dt: number) => cur + (t
 const RIPE_COLORS = [new THREE.Color('#b6e23a'), new THREE.Color('#ffd23f'), new THREE.Color('#e8a12a'), new THREE.Color('#a8641f')];
 
 interface View {
+  slips: THREE.Object3D[]; melons: THREE.Object3D[]; pans: THREE.Object3D[]; peppers: THREE.Object3D[]; vents: THREE.Object3D[];
   sim: Sim;
   root: THREE.Group;
   kitchen: Kitchen;
@@ -70,6 +72,8 @@ interface View {
 const modelCache = new Map<string, THREE.BufferGeometry>();
 const modelPaint = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0 });
 const pipGeometry = new THREE.SphereGeometry(0.11, 8, 6);
+const waterGeometry = new THREE.BoxGeometry(1, 1, 1);
+const waterMaterial = new THREE.MeshLambertMaterial({ color: '#38bdf8', transparent: true, opacity: 0.55, depthWrite: false });
 const pipMaterial = new THREE.MeshBasicMaterial({ color: '#ef4444' });
 
 /** Liga as sombras e junta as peças paradas do modelo. */
@@ -447,8 +451,20 @@ export class Engine {
       barrier.position.set(course.goal.x - 2, course.goal.y + 3, 0);
       root.add(barrier);
     }
+    // brinquedos, vapor e poças
+    const slips = sim.slips.map((s) => { const m = put(makePeel(), s.x, s.y + 0.09, 0.15); m.scale.setScalar(1.35); return m; });
+    const melons = sim.melons.map((m) => put(makeMelon(), m.x, m.y + 0.45, 0.1));
+    const pans = sim.pans.map((p) => put(makePan(), p.x, p.y, -0.1));
+    const peppers = sim.peppers.map((p) => put(makePepper(), p.x, p.y + 0.6));
+    const vents = (course.vents ?? []).map((v) => put(makeVent(), v.x, v.y));
+    for (const pool of course.pools ?? []) {
+      const water = new THREE.Mesh(waterGeometry, waterMaterial);
+      water.scale.set(pool.x2 - pool.x1, 3, 3.3);
+      water.position.set((pool.x1 + pool.x2) / 2, pool.y - 1.5, 0);
+      root.add(water);
+    }
     this.scene.add(root);
-    this.view = { sim, root, kitchen, enemies, coins, crates, springs, pickups, traps: new Map(), peels: new Map(), pine, blender, robot, door, checkpoint, barrier };
+    this.view = { slips, melons, pans, peppers, vents, sim, root, kitchen, enemies, coins, crates, springs, pickups, traps: new Map(), peels: new Map(), pine, blender, robot, door, checkpoint, barrier };
 
     const pal = kitchen.palette;
     this.sun.color.set(pal.sun);
@@ -464,6 +480,12 @@ export class Engine {
   private say(text: string, secs = 2.2): void {
     this.message = text;
     this.messageUntil = this.time + secs;
+  }
+
+  /** Uma partícula com rumo certo (vento, vapor, bolha). */
+  private drift(x: number, y: number, vx: number, vy: number, color: string, life: number): void {
+    if (this.sparks.length >= 240) return;
+    this.sparks.push({ x, y, vx, vy, life, color: new THREE.Color(color) });
   }
 
   private burst(x: number, y: number, color: string, n = 10, speed = 3.5): void {
@@ -490,6 +512,11 @@ export class Engine {
         case 'peel': this.audio.sfx('fire'); break;
         case 'noPeel': this.audio.sfx('click'); break;
         case 'spring': this.audio.sfx('spring'); this.squashVel = 7; break;
+        case 'slip': this.audio.sfx('slip'); this.burst(e.x, e.y + 0.2, '#ffd23f', 10, 3); break;
+        case 'kick': this.audio.sfx('stomp'); this.burst(e.x, e.y, '#ffffff', 8, 3); break;
+        case 'gong': this.audio.sfx('gong'); this.jolt(0.3); this.burst(e.x, e.y, '#fde047', 28, 6); break;
+        case 'splash': this.audio.sfx('splash'); this.burst(e.x, e.y, '#7dd3fc', 16, 4); break;
+        case 'swim': this.audio.sfx('splash'); this.burst(e.x, e.y + 0.4, '#e0f2fe', 6, 2); break;
         case 'echoBounce': this.audio.sfx('spring'); this.squashVel = 7; this.burst(e.x, e.y, '#8fe3ff', 16, 4); break;
         case 'crate': this.audio.sfx('crate'); this.burst(e.x, e.y + 0.4, '#fbbf24', 18, 4.5); break;
         case 'pickup': this.audio.sfx('checkpoint'); this.burst(e.x, e.y + 0.4, '#ffd23f', 12, 3); break;
@@ -646,6 +673,8 @@ export class Engine {
       item.rig.group.position.set(e.x, e.y, 0);
       item.rig.group.rotation.y = e.dir > 0 ? 0.25 : Math.PI - 0.25;
       item.rig.group.scale.setScalar(item.scale * (1 + e.flash * 0.12));
+      item.rig.group.rotation.z = e.slide > 0 ? -e.dir * t * 13 : e.stun > 0 ? Math.sin(t * 9) * 0.25 : 0;
+      if (e.stun > 0 && dt > 0 && Math.random() < 0.12) this.drift(e.x + (Math.random() - 0.5) * 0.8, e.y + e.radius * 2 + 0.3, 0, 2.6, '#fde047', 0.35);
       const phase = t * (e.boss ? 5 : 8) + e.phase;
       item.rig.limbs.forEach((limb, n) => { limb.rotation.z = Math.sin(phase + (n % 2) * Math.PI) * 0.5; });
       item.rig.wings.forEach((wing, n) => { wing.rotation.x = e.fly ? Math.sin(t * 26 + e.phase) * 0.75 * (n === 0 ? 1 : -1) : 0; });
@@ -679,6 +708,48 @@ export class Engine {
       m.position.y = pk.y + Math.sin(t * 3 + pk.x) * 0.1;
       m.rotation.y = t * 1.8;
     });
+    const near = (x: number) => Math.abs(x - p.x) < 24;
+    sim.slips.forEach((s, n) => { v.slips[n].visible = s.back <= 0 && near(s.x); });
+    sim.melons.forEach((melon, n) => {
+      const m = v.melons[n];
+      m.visible = melon.gone <= 0 && near(melon.x);
+      m.position.set(melon.x, melon.y + 0.45, 0.1);
+      const ball = m.getObjectByName('ball');
+      if (ball) ball.rotation.z = -(melon.x - melon.homeX) / 0.45;
+    });
+    sim.pans.forEach((pan, n) => {
+      const m = v.pans[n];
+      m.visible = near(pan.x);
+      const pulse = Math.sin(pan.ring * 24) * pan.ring * 0.22;
+      m.scale.set(1 + pulse, 1 - pulse, 1 + pulse);
+    });
+    sim.peppers.forEach((pepper, n) => {
+      const m = v.peppers[n];
+      m.visible = pepper.back <= 0 && near(pepper.x);
+      m.position.y = pepper.y + 0.6 + Math.sin(t * 4 + pepper.x) * 0.1;
+      m.rotation.y = t * 2.4;
+    });
+    const course = sim.course;
+    (course.vents ?? []).forEach((vent, n) => {
+      v.vents[n].visible = near(vent.x);
+      if (!near(vent.x) || dt <= 0 || !ventOn(vent, sim.t)) return;
+      this.drift(vent.x + (Math.random() - 0.5) * 0.9, vent.y + 0.3, (Math.random() - 0.5) * 1.2, 7 + Math.random() * 3, '#f1f5f9', 0.55);
+    });
+    const wind = windAt(course, p.x, sim.t);
+    if (Math.abs(wind) > 0.4 && dt > 0 && !this.calm) {
+      // Rajada: folhas e riscos correndo no sentido do vento.
+      for (let i = 0; i < 2; i++) {
+        this.drift(p.x - Math.sign(wind) * 4 + (Math.random() - 0.5) * 14, p.y + Math.random() * 6, wind * 4.5, 2 + Math.random() * 2,
+          Math.random() < 0.7 ? '#ffffff' : '#a3e635', 0.45);
+      }
+    }
+    for (const pool of course.pools ?? []) {
+      if (dt <= 0 || !near((pool.x1 + pool.x2) / 2) || Math.random() > 0.08) continue;
+      this.drift(pool.x1 + Math.random() * (pool.x2 - pool.x1), pool.y - 0.1, 0, 1.6, '#e0f2fe', 0.4);
+    }
+    if (sim.powers.has('turbo') && dt > 0 && Math.random() < 0.6) this.drift(p.x - p.facing * 0.5, p.y + 0.3 + Math.random() * 0.8, -p.facing * 4, 2, '#fb7185', 0.35);
+    hero.body.rotation.z = sim.slipping > 0 ? 0.65 : hero.body.rotation.z; // tombada no escorregão
+
     const live = new Set<object>();
     for (const trap of sim.traps) {
       if (!trap.alive) continue;
