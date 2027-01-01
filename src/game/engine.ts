@@ -354,7 +354,7 @@ export class Engine {
       return m;
     });
     const springs = sim.springs.map((s) => put(makeSpring(), s.x, s.y));
-    const pickups = sim.pickups.map((p) => put(makePeel(), p.x, p.y + 0.4));
+    const pickups = sim.pickups.map((p) => put(makePeel(), p.x, p.y));
     const pine = sim.pine ? put(makePineapple(), sim.pine.x, sim.pine.y) : null;
     const blender = course.chaser ? put(makeBlender(), -99, 0, -0.5) : null;
     const robot = course.robot ? put(makeRobot(), course.robot.x, course.robot.y + 0.25) : null;
@@ -580,7 +580,7 @@ export class Engine {
     sim.pickups.forEach((pk, n) => {
       const m = v.pickups[n];
       m.visible = !pk.taken;
-      m.position.y = pk.y + 0.4 + Math.sin(t * 3 + pk.x) * 0.1;
+      m.position.y = pk.y + Math.sin(t * 3 + pk.x) * 0.1;
       m.rotation.y = t * 1.8;
     });
     const live = new Set<object>();
