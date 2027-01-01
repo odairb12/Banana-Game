@@ -126,7 +126,13 @@ test('o desenho roda em todas as fases e a banana fica na tela', { skip }, async
     Object.assign(sim.player, { x: ground.x, y: ground.y + 0.05, vx: 0, vy: 0 });
     sim.powers.set('star', 999);
     page.tick(90);
-    console.log(`PERF fase ${level} largada ${JSON.stringify(start)} meio ${JSON.stringify(cost())}`);
+    const middle = cost();
+    console.log(`PERF fase ${level} largada ${JSON.stringify(start)} meio ${JSON.stringify(middle)}`);
+    // Orçamento para celular: a primeira versão passava de 1 milhão de triângulos e travava.
+    for (const c of [start, middle]) {
+      assert.ok(c.tris < 150_000, `fase ${level}: ${c.tris} triângulos`);
+      assert.ok(c.draws < 130, `fase ${level}: ${c.draws} chamadas de desenho`);
+    }
   }
   engine.toMenu();
   page.tick(5);
