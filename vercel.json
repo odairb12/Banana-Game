@@ -45,6 +45,15 @@
                 }
             ],
             "source": "/boot.js"
+        },
+        {
+            "headers": [
+                {
+                    "key": "Cache-Control",
+                    "value": "no-store"
+                }
+            ],
+            "source": "/version.json"
         }
     ]
 }

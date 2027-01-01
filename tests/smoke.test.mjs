@@ -81,6 +81,8 @@ test('o desenho roda em todas as fases e a banana fica na tela', { skip }, async
     getScreen: () => screen,
     accent: () => '#ef4444',
   });
+  // Sombra velha num herói que anda faz a cor dele piscar.
+  assert.notEqual(globalThis.__renderer.shadowMap.autoUpdate, false, 'a sombra tem que ser redesenhada em todo quadro');
 
   const onScreen = (label) => {
     const p = engine.session.sim.player;

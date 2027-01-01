@@ -132,7 +132,6 @@ export class Engine {
   private phone = window.matchMedia?.('(pointer: coarse)').matches ?? false;
   /** 1,5× já é nítido no celular e desenha quase metade dos pontos de 2×. */
   private quality = new Governor(Math.min(window.devicePixelRatio || 1, this.phone ? 1.5 : 1.75));
-  private frameCount = 0;
   private calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
   private disposed = false;
 
@@ -143,8 +142,6 @@ export class Engine {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(this.quality.ratio);
     this.renderer.shadowMap.enabled = true;
-    // A sombra é redesenhada quadro sim, quadro não (ver `render`).
-    this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -354,7 +351,6 @@ export class Engine {
 
   private load(): void {
     this.quality.reset();
-    this.renderer.shadowMap.needsUpdate = true;
     this.clearView();
     const sim = this.session.sim;
     const course = sim.course;
@@ -778,8 +774,6 @@ export class Engine {
     this.sun.target.position.set(focusX, focusY, -1);
     this.fill.position.set(focusX - 6, focusY + 3, 11);
     this.fill.target.position.set(focusX, focusY, 0);
-    this.frameCount += 1;
-    if (this.frameCount % 2 === 0) this.renderer.shadowMap.needsUpdate = true;
     this.renderer.render(this.scene, this.camera);
   }
 

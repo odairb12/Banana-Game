@@ -1,11 +1,26 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import {readFileSync} from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+const version: string = JSON.parse(readFileSync(path.resolve(__dirname, 'package.json'), 'utf8')).version;
+// Cada publicação tem um build diferente: é o que o atualizador compara.
+const build = (process.env.VERCEL_GIT_COMMIT_SHA ?? '').slice(0, 7) || Date.now().toString(36);
+
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss()],
+    define: {__APP_VERSION__: JSON.stringify(version), __APP_BUILD__: JSON.stringify(build)},
+    plugins: [
+      react(),
+      tailwindcss(),
+      {
+        name: 'version-json',
+        generateBundle() {
+          this.emitFile({type: 'asset', fileName: 'version.json', source: JSON.stringify({version, build})});
+        },
+      },
+    ],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

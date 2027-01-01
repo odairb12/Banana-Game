@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { checkWebGL } from '../debug';
 import { Engine, SKINS, type Hud, type Screen } from './engine';
+import UpdateBox from './UpdateBox';
 import { LEVELS } from './courses';
 import { LAST_LEVEL, readProgress, type Hand } from './session';
 import { touchFromPointers, type TouchAction } from './physics';
@@ -271,6 +272,7 @@ export default function Game() {
               <p className="rounded-xl bg-black/65 px-3 py-1 text-center text-xs font-semibold text-white">
                 Teclado: setas ou A/D · Espaço pula · X solta casca · E abre · P pausa
               </p>
+              <UpdateBox />
             </div>
           </div>
           <div className="absolute right-3 top-3 flex gap-2" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
@@ -287,6 +289,7 @@ export default function Game() {
           <MenuBtn onClick={toggleBoard}>{board ? '📊 Placar ligado' : '📊 Placar desligado'}</MenuBtn>
           <MenuBtn onClick={toggleMute}>{muted ? '🔇 Som desligado' : '🔊 Som ligado'}</MenuBtn>
           <MenuBtn onClick={() => engine()?.toMenu()}>🏠 Menu</MenuBtn>
+          <UpdateBox note="a fase recomeça" />
         </Overlay>
       )}
       {screen === 'clear' && (
