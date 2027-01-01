@@ -94,8 +94,42 @@ test('o desenho roda em todas as fases e a banana fica na tela', { skip }, async
     });
   };
 
+  /** Quanto a placa de vídeo desenha num quadro: chamadas e triângulos, cor e sombra. */
+  const cost = () => {
+    const { camera, scene } = globalThis.__renderer;
+    const view = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    let sun = null;
+    scene.traverse((o) => { if (o.isDirectionalLight && o.castShadow) sun = o; });
+    sun?.shadow.updateMatrices(sun);
+    const light = sun?.shadow.getFrustum();
+    const out = { draws: 0, tris: 0, shadowDraws: 0, shadowTris: 0 };
+    scene.traverseVisible((o) => {
+      if (!o.isMesh) return;
+      const g = o.geometry;
+      const n = ((g.index ? g.index.count : g.attributes.position.count) / 3) * (o.isInstancedMesh ? o.count : 1);
+      if (!n) return;
+      if (!o.frustumCulled || view.intersectsObject(o)) { out.draws += 1; out.tris += n; }
+      if (light && o.castShadow && (!o.frustumCulled || light.intersectsObject(o))) { out.shadowDraws += 1; out.shadowTris += n; }
+    });
+    return out;
+  };
+
   page.tick(30);
   assert.equal(screen, 'menu');
+  for (const level of [1, 5, 8, 10]) {
+    engine.play(level);
+    page.tick(60);
+    const sim = engine.session.sim;
+    const x = sim.course.goal.x / 2;
+    const ground = sim.course.solids.find((s) => !s.oneWay && Math.abs(x - s.x) <= s.w / 2 + 3);
+    const start = cost();
+    Object.assign(sim.player, { x: ground.x, y: ground.y + 0.05, vx: 0, vy: 0 });
+    sim.powers.set('star', 999);
+    page.tick(90);
+    console.log(`PERF fase ${level} largada ${JSON.stringify(start)} meio ${JSON.stringify(cost())}`);
+  }
+  engine.toMenu();
+  page.tick(5);
 
   for (const [w, h] of [[844, 390], [390, 844]]) {
     size.clientWidth = w;
