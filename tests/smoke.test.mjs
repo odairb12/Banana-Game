@@ -169,6 +169,22 @@ test('o desenho roda em todas as fases e a banana fica na tela', { skip }, async
     }
   }
 
+  // desafio do dia e o eco: o fantasma aparece depois de uma queda
+  engine.playDaily('2027-01-01');
+  page.tick(60);
+  onScreen('desafio do dia');
+  assert.equal(hud.daily, '2027-01-01');
+  const fall = engine.session.sim;
+  engine.setTouch({ move: 1, jump: false, peel: false });
+  page.tick(90);
+  engine.setTouch({ move: 0, jump: false, peel: false });
+  fall.hit('Caiu!', { fell: true });
+  page.tick(30);
+  assert.ok(fall.echo, 'o eco nasce depois da queda');
+  let ghost = 0;
+  globalThis.__renderer.scene.traverseVisible((o) => { if (o.isMesh && o.material.color?.getHexString() === '8fe3ff') ghost += 1; });
+  assert.ok(ghost > 0 && ghost < 20, `fantasma com ${ghost} chamadas de desenho`);
+
   // despensa, robô, Lua, pausa, fim, vitória e menu
   engine.play(2);
   const door = engine.session.sim.course.doors[0];

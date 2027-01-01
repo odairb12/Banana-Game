@@ -2,6 +2,7 @@
 // A casca é a vida, a munição e o segundo pulo; o amadurecimento é o relógio;
 // o abacaxi foge, joga caixas e lembra onde você costuma pousar.
 
+import { ECHO_HZ, echoAt, makeEcho, type EchoSample } from './echo.ts';
 import { PHYS, isStomp, newPlayer, stepPlayer, stepSolids } from './physics.ts';
 import type { Player, Solid, StepEnv } from './physics.ts';
 import type { Course, Gift } from './courses.ts';
@@ -42,7 +43,7 @@ export type SimEvent =
   | { type: 'jump' | 'doubleJump' | 'peel' | 'noPeel' | 'spring' | 'checkpoint' | 'clear' | 'pineSlip' | 'bossDown' }
   | { type: 'land'; power: number }
   | { type: 'coin'; x: number; y: number; combo: number }
-  | { type: 'crate' | 'stomp' | 'kill' | 'trapBreak' | 'bossHit' | 'pickup'; x: number; y: number }
+  | { type: 'crate' | 'stomp' | 'kill' | 'trapBreak' | 'bossHit' | 'pickup' | 'echoBounce'; x: number; y: number }
   | { type: 'hit'; fell: boolean }
   | { type: 'over'; reason: string }
   | { type: 'msg'; text: string; secs: number };
@@ -99,6 +100,8 @@ export interface SimOptions extends Carry {
   learned?: number[];
   /** Fácil: dois pulos a mais no ar e queda planando. */
   assist?: boolean;
+  /** Gravação da tentativa anterior. */
+  echo?: EchoSample[] | null;
 }
 
 export class Sim {
@@ -137,6 +140,16 @@ export class Sim {
   private wingUsed = false;
   readonly assist: boolean;
   private airJumps = 0;
+  /** Onde o eco está agora (null: sem eco). */
+  echo: EchoSample | null = null;
+  private echoTrack: EchoSample[] | null = null;
+  private echoClock = 0;
+  private echoCooldown = 0;
+  private echoSaid = false;
+  /** Gravação desde o último renascimento. */
+  private track: EchoSample[] = [];
+  private trackClock = 0;
+  private fellLast = false;
   /** Quique (pisada, trampolim, casca no ar): sobe tudo mesmo sem segurar o pulo. */
   private bounce = false;
   private barrierSaid = 0;
@@ -165,6 +178,7 @@ export class Sim {
       if (y !== null) this.traps.push({ x, y, alive: true, taught: true, drop: 0 });
     }
     this.resetPineapple();
+    this.playEcho(opts.echo ?? null);
     // Plataformas móveis partem sempre do mesmo lugar.
     for (const s of course.solids) if (s.moving && s.baseX !== undefined) { s.x = s.baseX; s.y = s.baseY ?? s.y; }
   }
@@ -175,6 +189,40 @@ export class Sim {
   }
   get ripeness(): number { return clamp(this.ripe / this.course.ripeSeconds, 0, 1); }
   stars(): number { return 3 - this.stage; }
+
+  /** A tentativa em curso, pronta para virar eco. */
+  takeEcho(): EchoSample[] | null { return makeEcho(this.track, this.fellLast); }
+
+  private playEcho(track: EchoSample[] | null): void {
+    this.echoTrack = track;
+    this.echoClock = 0;
+    this.echo = track ? track[0] : null;
+  }
+
+  private stepEcho(dt: number): void {
+    const p = this.player;
+    this.trackClock += dt;
+    if (this.trackClock >= 1 / ECHO_HZ) {
+      this.trackClock -= 1 / ECHO_HZ;
+      this.track.push({ x: p.x, y: p.y, facing: p.facing });
+      if (this.track.length > ECHO_HZ * 90) this.track.splice(0, ECHO_HZ * 30);
+    }
+    this.echoCooldown = Math.max(0, this.echoCooldown - dt);
+    if (!this.echoTrack) return;
+    this.echoClock += dt;
+    const e = (this.echo = echoAt(this.echoTrack, this.echoClock));
+    if (!this.echoSaid && Math.abs(p.x - e.x) < 7) { this.echoSaid = true; this.say('👻 Seu eco voltou: caia na cabeça dele', 3); }
+    // Só quica quem vem caindo de cima.
+    if (this.echoCooldown > 0 || p.grounded || p.vy > -2) return;
+    if (Math.abs(p.x - e.x) > 0.8 || p.y < e.y + 0.55 || p.y > e.y + 1.75) return;
+    p.vy = PHYS.jumpVel * 1.12;
+    this.bounce = true;
+    this.airUsed = false;
+    this.wingUsed = false;
+    this.airJumps = 0;
+    this.echoCooldown = 0.4;
+    this.emit({ type: 'echoBounce', x: e.x, y: e.y + 1 });
+  }
 
   private spawnEnemies(): void {
     const c = this.course;
@@ -223,6 +271,7 @@ export class Sim {
       this.emit({ type: 'hit', fell: false });
       return;
     }
+    this.fellLast = fell;
     if (this.layers <= 0) { this.over(reason); return; }
     this.layers -= 1;
     this.combo = 0;
@@ -231,6 +280,9 @@ export class Sim {
     this.say(this.layers ? `${reason} Perdeu uma casca` : 'Pelada! Mais um golpe e vira vitamina', 1.8);
     const p = this.player;
     if (fell) {
+      // A queda já vira eco: quem caiu no buraco ganha um degrau em cima dele.
+      this.playEcho(this.takeEcho() ?? this.echoTrack);
+      this.track = [];
       p.x = this.respawn.x; p.y = this.respawn.y + 0.2; p.vx = 0; p.vy = 0; p.standingOn = null; p.grounded = false;
       this.waterStart = null; this.waterY = null;
       if (this.chaserX !== null) this.chaserX = p.x - 10;
@@ -246,6 +298,8 @@ export class Sim {
   continueFromCheckpoint(): void {
     this.status = 'playing';
     this.overReason = '';
+    this.playEcho(this.takeEcho() ?? this.echoTrack);
+    this.track = [];
     this.layers = 3;
     this.invuln = 2;
     this.powers.clear();
@@ -361,6 +415,7 @@ export class Sim {
       if (this.t >= this.barrierSaid) { this.barrierSaid = this.t + 4; this.say('A barreira só abre quando o rei podre cair: pise ou jogue casca', 3); }
     }
     p.x = clamp(p.x, -5.4, c.length - 1);
+    this.stepEcho(dt);
 
     this.stepEnemies(dt);
     this.stepPeels(dt);

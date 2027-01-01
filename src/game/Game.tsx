@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, ty
 import { checkWebGL } from '../debug';
 import { Engine, SKINS, type Hud, type Screen } from './engine';
 import UpdateBox from './UpdateBox';
+import { formatTime, readDaily, shareText, todayKey } from './daily';
 import { DIFFICULTIES, readDifficulty, type Difficulty } from './difficulty';
 import { LEVELS } from './courses';
 import { LAST_LEVEL, readProgress, type Hand } from './session';
@@ -12,6 +13,7 @@ import { touchFromPointers, type TouchAction } from './physics';
 const EMPTY_HUD: Hud = {
   level: 1, name: '', message: '', reason: '', layers: 3, bananas: 0, score: 0, stage: 'Verde', ripeness: 0,
   progress: 0, stars: 3, bossHp: 0, bossMax: 0, powers: [], nearDoor: false, nearRobot: false, side: false,
+  daily: null, time: 0,
 };
 const HAND_ICON: Record<Hand, string> = { pedra: '✊', papel: '✋', tesoura: '✌️' };
 const read = (key: string, fallback: string) => {
@@ -31,6 +33,7 @@ export default function Game() {
   const [muted, setMuted] = useState(false);
   const [board, setBoard] = useState(() => read('banana-hud', '0') === '1');
   const [skin, setSkin] = useState(() => Number(read('banana-skin', '0')) || 0);
+  const [shared, setShared] = useState('');
   const [difficulty, setDifficulty] = useState<Difficulty>(() => readDifficulty({ getItem: (key) => read(key, '') || null }));
   const [active, setActive] = useState<Set<TouchAction>>(new Set());
   const [rps, setRps] = useState<{ mine: Hand; robot: Hand; outcome: 'win' | 'lose' | 'draw'; points: number } | null>(null);
@@ -108,6 +111,17 @@ export default function Game() {
     else void document.documentElement.requestFullscreen?.().catch(() => undefined);
   };
   const chooseDifficulty = (id: Difficulty) => { setDifficulty(id); engine()?.setDifficulty(id); };
+  const playDaily = () => { setRps(null); setShared(''); engine()?.playDaily(todayKey()); };
+  const share = async (date: string) => {
+    const name = DIFFICULTIES.find((d) => d.id === difficulty)?.name ?? 'Normal';
+    const text = shareText(readDaily(window.localStorage, date), name, location.origin);
+    try {
+      if (navigator.share) await navigator.share({ text });
+      else { await navigator.clipboard.writeText(text); setShared('Copiado! Cole onde quiser.'); }
+    } catch (error) {
+      if ((error as Error).name !== 'AbortError') setShared(text);
+    }
+  };
   const play = (level: number) => { setRps(null); engine()?.play(level); };
 
   if (failed) {
@@ -158,7 +172,7 @@ export default function Game() {
             <div className="min-w-0">
               {board && (
                 <div className="rounded-2xl bg-black/60 px-3 py-2 text-white">
-                  <div className="text-xs font-bold uppercase tracking-wider">{hud.side ? hud.name : `Fase ${hud.level}/${LAST_LEVEL}`}</div>
+                  <div className="text-xs font-bold uppercase tracking-wider">{hud.side || hud.daily ? hud.name : `Fase ${hud.level}/${LAST_LEVEL}`}</div>
                   <div className="text-lg font-black leading-tight">{hud.score} pts · 🍌 {hud.bananas}</div>
                   <div className="text-sm font-bold">Cascas {'●'.repeat(hud.layers)}{'○'.repeat(Math.max(0, 3 - hud.layers))} · {hud.stage}</div>
                   <div className="mt-1 h-1.5 w-40 overflow-hidden rounded-full bg-white/30">
@@ -256,6 +270,16 @@ export default function Game() {
               </ul>
             </div>
             <div className="flex flex-col items-center gap-3">
+              <button onClick={playDaily}
+                className="rounded-2xl border-b-4 border-fuchsia-900 bg-fuchsia-600 px-6 py-2 text-center font-black text-white shadow-xl active:translate-y-0.5">
+                📅 Desafio do dia
+                <span className="block text-xs font-bold">
+                  {(() => {
+                    const today = readDaily(window.localStorage, todayKey());
+                    return today.best === null ? 'Uma cozinha nova por dia' : `Seu melhor hoje: ${formatTime(today.best)} ${'★'.repeat(today.stars)}`;
+                  })()}
+                </span>
+              </button>
               <div className="grid grid-cols-5 gap-2">
                 {LEVELS.slice(0, LAST_LEVEL).map((level, i) => {
                   const n = i + 1;
@@ -306,7 +330,17 @@ export default function Game() {
           <UpdateBox note="a fase recomeça" />
         </Overlay>
       )}
-      {screen === 'clear' && (
+      {screen === 'clear' && hud.daily && (
+        <Overlay title="Desafio feito!">
+          <p className="text-4xl text-yellow-300" aria-label={`${hud.stars} estrelas`}>{'★'.repeat(hud.stars)}{'☆'.repeat(3 - hud.stars)}</p>
+          <p className="text-2xl font-black text-white">{formatTime(hud.time)}</p>
+          <MenuBtn onClick={() => void share(hud.daily!)}>📤 Mandar meu placar</MenuBtn>
+          {shared && <p role="status" className="max-w-xs whitespace-pre-line text-center text-sm font-bold text-yellow-200">{shared}</p>}
+          <MenuBtn onClick={() => { setShared(''); engine()?.restart(); }}>↻ Bater meu tempo</MenuBtn>
+          <MenuBtn onClick={() => engine()?.toMenu()}>🏠 Menu</MenuBtn>
+        </Overlay>
+      )}
+      {screen === 'clear' && !hud.daily && (
         <Overlay title={hud.level < LAST_LEVEL ? 'Pegou!' : 'Ninguém quer virar vitamina'}>
           {hud.level >= LAST_LEVEL && (
             <p className="max-w-sm text-center font-bold text-white">

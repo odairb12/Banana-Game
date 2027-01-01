@@ -31,6 +31,8 @@ export interface Hud {
   layers: number; bananas: number; score: number; stage: string; ripeness: number; progress: number;
   stars: number; bossHp: number; bossMax: number; powers: { id: PowerId; icon: string; left: number }[];
   nearDoor: boolean; nearRobot: boolean; side: boolean;
+  /** Data do desafio em jogo, e o tempo quando termina. */
+  daily: string | null; time: number;
 }
 
 export interface EngineHooks {
@@ -103,6 +105,8 @@ export class Engine {
   private fill = new THREE.DirectionalLight('#ffe2b8', 0.35);
   private view: View | null = null;
   private hero!: HeroRig;
+  /** Banana fantasma do Eco. */
+  private ghost: THREE.Group | null = null;
   private particles: THREE.InstancedMesh;
   private sparks: { x: number; y: number; vx: number; vy: number; life: number; color: THREE.Color }[] = [];
   private keys = new Set<string>();
@@ -167,6 +171,7 @@ export class Engine {
     this.scene.add(this.particles);
 
     this.refreshSkin();
+    this.makeGhost();
     this.load();
     this.resize();
     window.addEventListener('resize', this.resize);
@@ -207,6 +212,11 @@ export class Engine {
     this.session.start(1);
     this.load();
     this.hooks.onScreen('menu');
+  }
+  playDaily(date: string): void {
+    this.audio.ensure();
+    this.session.startDaily(date);
+    this.begin();
   }
   private begin(reload = true): void {
     this.clearInput();
@@ -267,6 +277,21 @@ export class Engine {
     this.heroLayers = -1;
     this.heroColor = '';
     this.scene.add(hero.group);
+  }
+
+  private makeGhost(): void {
+    const rig = makeHero(this.hooks.accent());
+    prepare(rig.group, [rig.body, rig.armL, rig.armR, rig.legL, rig.legR, rig.eyes]);
+    const ghost = new THREE.MeshBasicMaterial({ color: '#8fe3ff', transparent: true, opacity: 0.42, depthWrite: false });
+    rig.group.traverse((o) => {
+      if (!(o instanceof THREE.Mesh)) return;
+      o.material = ghost;
+      o.castShadow = false;
+      o.receiveShadow = false;
+    });
+    rig.group.visible = false;
+    this.ghost = rig.group;
+    this.scene.add(rig.group);
   }
 
   setTouch(t: { move: number; jump: boolean; peel: boolean }): void {
@@ -465,6 +490,7 @@ export class Engine {
         case 'peel': this.audio.sfx('fire'); break;
         case 'noPeel': this.audio.sfx('click'); break;
         case 'spring': this.audio.sfx('spring'); this.squashVel = 7; break;
+        case 'echoBounce': this.audio.sfx('spring'); this.squashVel = 7; this.burst(e.x, e.y, '#8fe3ff', 16, 4); break;
         case 'crate': this.audio.sfx('crate'); this.burst(e.x, e.y + 0.4, '#fbbf24', 18, 4.5); break;
         case 'pickup': this.audio.sfx('checkpoint'); this.burst(e.x, e.y + 0.4, '#ffd23f', 12, 3); break;
         case 'stomp': this.audio.sfx('stomp'); this.burst(e.x, e.y + 0.3, '#fda4af', 10, 3.4); break;
@@ -596,6 +622,16 @@ export class Engine {
       hero.setRipe(paint, sim.stage === 2);
     }
     if (sim.powers.has('star') && dt > 0 && Math.random() < 0.5) this.burst(p.x, p.y + 0.8, '#fde047', 1, 1.5);
+
+    const echo = sim.echo;
+    if (this.ghost) {
+      this.ghost.visible = !!echo && this.hooks.getScreen() !== 'menu';
+      if (echo) {
+        this.ghost.position.set(echo.x, echo.y, -0.15);
+        this.ghost.scale.x = echo.facing;
+        this.ghost.rotation.y = 0.22 * echo.facing;
+      }
+    }
 
     // bichos
     for (const item of v.enemies) {
@@ -808,6 +844,8 @@ export class Engine {
       nearDoor: sim.nearDoor() && !(this.session.side && course.level === 0),
       nearRobot: sim.nearRobot() && !this.session.side,
       side: !!this.session.side,
+      daily: this.session.daily,
+      time: sim.status === 'clear' ? sim.t : 0,
     };
     // Redesenhar a tela do React sem mudança só gasta quadro.
     const key = JSON.stringify(hud);

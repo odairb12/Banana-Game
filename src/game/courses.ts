@@ -342,3 +342,58 @@ export function buildPantryCourse(level: number): Course {
     ripeSeconds: 999, ripeRate: 0, gravity: 1, throws: false, hasPineapple: false,
   };
 }
+
+/** Número pseudoaleatório a partir de um texto: a mesma data monta a mesma cozinha. */
+function seeded(text: string): () => number {
+  let seed = 2166136261;
+  for (let i = 0; i < text.length; i++) seed = Math.imul(seed ^ text.charCodeAt(i), 16777619);
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const DAILY_KINDS: { kind: WorldKind; floor: SolidOpts }[] = [
+  { kind: 'fruteira', floor: {} },
+  { kind: 'feira', floor: {} },
+  { kind: 'geladeira', floor: { ice: true } },
+  { kind: 'mercado', floor: { belt: -1.2 } },
+  { kind: 'lixeira', floor: {} },
+];
+
+/** Cozinha do dia: trechos sorteados pela data, todos com medidas seguras. */
+export function buildDailyCourse(date: string): Course {
+  const rand = seeded(date);
+  const pick = (a: number, b: number) => a + rand() * (b - a);
+  const theme = DAILY_KINDS[Math.floor(rand() * DAILY_KINDS.length)];
+  const b = makeBuilder(1 + Math.floor(rand() * 10));
+  const floor = (w: number, dy = 0) => ground(b, w, dy, theme.floor);
+  const pieces: (() => void)[] = [
+    () => { floor(pick(6, 8)); enemy(b, 3); },
+    () => { gap(b, pick(2.4, 3.2)); floor(pick(5, 7)); },
+    () => { stairs(b, 2); floor(4); enemy(b, 2, { patrol: 1 }); stairs(b, 2, false); floor(3); },
+    () => { floor(8); shelf(b, -4, 2.4, 3.6); crate(b, 4, rand() < 0.5 ? 'casca' : 'magnet', 4.4); },
+    () => { floor(7); spring(b, 3.5); shelf(b, -1.5, 4.2, 3); },
+    () => { gap(b, pick(3, 3.5)); floor(6); enemy(b, 2.5, { fly: true }); },
+    () => { moving(b, 5.4); floor(5); },
+    () => { floor(9); enemy(b, 6, { hop: true }); enemy(b, 2); peel(b, 4.5); },
+  ];
+  // Embaralha e monta nove trechos: nenhum dia repete a ordem do outro.
+  for (let i = pieces.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [pieces[i], pieces[j]] = [pieces[j], pieces[i]];
+  }
+  let checkpoint: Point = { x: 0, y: 0 };
+  for (let i = 0; i < 9; i++) {
+    pieces[i % pieces.length]();
+    if (i === 4) { floor(6); checkpoint = mark(b, 3); }
+  }
+  floor(10);
+  return {
+    ...base(b), level: 11, kind: theme.kind, name: 'Desafio do dia', subtitle: 'A mesma cozinha para todo mundo hoje',
+    goal: { x: b.x - 2.2, y: b.y }, checkpoint,
+    ripeSeconds: 100, ripeRate: 1, gravity: 1, throws: false, hasPineapple: true,
+  };
+}
