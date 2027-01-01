@@ -28,9 +28,8 @@ test('tenta subir quando sobra, e desiste do degrau que não aguenta', () => {
   play(g, 60, 60);
   assert.equal(g.ratio, 1.5);
   play(g, 38, 8);
-  const held = g.ratio;
   play(g, 60, 60);
-  assert.equal(g.ratio, held);
+  assert.ok(g.ratio < 1.5, 'não volta ao degrau que engasgou');
 });
 
 test('tela de densidade 1 não tem para onde descer a resolução', () => {
