@@ -163,6 +163,8 @@ test('o desenho roda em todas as fases e a banana fica na tela', { skip }, async
         sim.traps.push({ x: x + 3, y: ground.y, alive: true, taught: false, drop: 1 });
         screen = 'playing';
         page.tick(100);
+        // Caiu e voltou para o checkpoint: a câmera leva um instante para ir atrás.
+        if (Math.abs(engine.session.sim.player.x - x) > 12) page.tick(120);
         onScreen(`fase ${level} ${w}x${h}`);
       }
       assert.ok(hud, 'o placar chegou');
