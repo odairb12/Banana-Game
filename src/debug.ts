@@ -1,4 +1,4 @@
-// Diagnóstico do Banana Chase 3D: boot log + captura de erros + overlay ?debug=1.
+// Diagnóstico do Banana Chase: boot log + captura de erros + overlay ?debug=1.
 // Objetivo: nunca tela branca muda — qualquer falha vira mensagem legível e copiável.
 type Entry = { t: number; level: string; event: string; data?: unknown };
 const w = window as any;
@@ -56,7 +56,7 @@ export const markBooted = () => { if (!w.__bananaBooted) { w.__bananaBooted = tr
 
 export function diagText() {
   return [
-    `Banana Chase 3D — diagnóstico`,
+    `Banana Chase: Sem Casca — diagnóstico`,
     `URL: ${location.href}`,
     `UA: ${navigator.userAgent}`,
     `Viewport: ${innerWidth}x${innerHeight} DPR ${devicePixelRatio}`,

@@ -1,4 +1,4 @@
-// Física pura do Banana Game (rebuild) — plataforma 3D lateral.
+// Física pura do Banana Chase — plataforma 3D lateral.
 // Sem Three.js: testável isolada. Unidades = metros do mundo.
 // Herói: 1,15 de altura. Pulo cheio ~2,55 de altura, ~0,8s de ar,
 // alcance ~5,2 correndo — gaps de fase ficam ≤3,6 (confortável).
@@ -9,6 +9,9 @@ export interface Solid {
   w: number; // largura
   h: number; // espessura para baixo a partir do topo
   oneWay?: boolean; // plataforma flutuante: sobe atravessando, pousa por cima
+  ice?: boolean; // escorrega (geladeira)
+  belt?: number; // esteira: desloca quem está em cima (u/s)
+  hot?: { period: number; on: number; offset: number }; // chapa que esquenta em ciclos
   moving?: { axis: 'x' | 'y'; range: number; speed: number; phase: number };
   baseX?: number;
   baseY?: number;
@@ -28,6 +31,11 @@ export interface Player {
   justLanded: number; // velocidade de impacto
   bumped: Solid | null;
   skidding: boolean;
+}
+
+/** Modificadores do mundo e do amadurecimento aplicados a cada passo. */
+export interface StepEnv {
+  gravity?: number; speed?: number; jump?: number; wind?: number;
 }
 
 export interface Input {
@@ -82,30 +90,32 @@ export function stepSolids(solids: Solid[], time: number): void {
   }
 }
 
-export function stepPlayer(p: Player, input: Input, solids: Solid[], dt: number, gravityScale = 1): Player {
+export function stepPlayer(p: Player, input: Input, solids: Solid[], dt: number, env: StepEnv = {}): Player {
+  const gravityScale = env.gravity ?? 1;
   dt = Math.min(dt, 1 / 30);
   p.justJumped = false; p.justLanded = 0; p.bumped = null;
 
-  // Plataforma móvel carrega quem está em cima.
+  // Plataforma móvel (e esteira) carrega quem está em cima.
+  const onIce = p.grounded && !!p.standingOn?.ice;
   if (p.grounded && p.standingOn) {
-    p.x += p.standingOn.dx ?? 0;
+    p.x += (p.standingOn.dx ?? 0) + (p.standingOn.belt ?? 0) * dt;
     p.y += p.standingOn.dy ?? 0;
   }
 
-  const maxSpeed = input.run ? PHYS.runSpeed : PHYS.walkSpeed;
+  const maxSpeed = (input.run ? PHYS.runSpeed : PHYS.walkSpeed) * (env.speed ?? 1);
   const target = input.move * maxSpeed;
   p.skidding = p.grounded && input.move !== 0 && Math.sign(input.move) !== Math.sign(p.vx) && Math.abs(p.vx) > 3;
   const rate = input.move !== 0
     ? (p.grounded ? PHYS.accelGround : PHYS.accelAir)
     : (p.grounded ? PHYS.friction : 7);
-  p.vx = approach(p.vx, target, rate * dt);
+  p.vx = approach(p.vx, target, rate * (onIce ? 0.14 : 1) * dt);
   if (input.move !== 0) p.facing = input.move > 0 ? 1 : -1;
 
   p.coyote = p.grounded ? PHYS.coyoteTime : Math.max(0, p.coyote - dt);
   p.buffer = input.jumpPressed ? PHYS.bufferTime : Math.max(0, p.buffer - dt);
 
   if (p.buffer > 0 && (p.grounded || p.coyote > 0)) {
-    p.vy = PHYS.jumpVel * Math.sqrt(gravityScale);
+    p.vy = PHYS.jumpVel * Math.sqrt(gravityScale) * (env.jump ?? 1);
     p.grounded = false; p.coyote = 0; p.buffer = 0;
     p.justJumped = true; p.standingOn = null;
   }
@@ -116,7 +126,7 @@ export function stepPlayer(p: Player, input: Input, solids: Solid[], dt: number,
 
   const r = PHYS.radius;
   // Eixo X — parede sólida bloqueia (one-way não).
-  p.x += p.vx * dt;
+  p.x += p.vx * dt + (env.wind ?? 0) * (p.grounded ? 0.35 : 1) * dt;
   for (const s of solids) {
     if (s.oneWay) continue;
     const top = s.y, bottom = s.y - s.h;
@@ -153,7 +163,7 @@ export function isStomp(p: Player, enemyY: number, enemyRadius: number): boolean
   return p.vy < 1.5 && p.y > enemyY + enemyRadius * 0.25;
 }
 
-export type TouchAction = 'left' | 'right' | 'jump' | 'fire';
+export type TouchAction = 'left' | 'right' | 'jump' | 'peel';
 
 /**
  * Entrada de toque a partir dos ponteiros ativos (ordem de pressão):
@@ -161,15 +171,15 @@ export type TouchAction = 'left' | 'right' | 'jump' | 'fire';
  * soltar um dedo só remove a ação dele. Deslizar entre botões troca a
  * ação do ponteiro (quem chama atualiza o mapa a cada pointermove).
  */
-export function touchFromPointers(activeInPressOrder: Iterable<TouchAction>): { move: number; jump: boolean; fire: boolean } {
-  let move = 0, jump = false, fire = false;
+export function touchFromPointers(activeInPressOrder: Iterable<TouchAction>): { move: number; jump: boolean; peel: boolean } {
+  let move = 0, jump = false, peel = false;
   for (const a of activeInPressOrder) {
     if (a === 'left') move = -1;
     else if (a === 'right') move = 1;
     else if (a === 'jump') jump = true;
-    else if (a === 'fire') fire = true;
+    else if (a === 'peel') peel = true;
   }
-  return { move, jump, fire };
+  return { move, jump, peel };
 }
 
 /** Altura máxima do pulo cheio (para validar design de fase). */

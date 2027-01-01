@@ -195,135 +195,150 @@ export interface HeroRig {
   body: THREE.Group;
   armL: THREE.Group; armR: THREE.Group;
   legL: THREE.Group; legR: THREE.Group;
-  peel: THREE.Group;
   eyes: THREE.Group;
+  /** Quantas cascas restam (0 = pelada). */
+  setPeel: (layers: number) => void;
+  /** Cor da casca conforme amadurece; pintas só no último estágio. */
+  setRipe: (color: string, spots: boolean) => void;
 }
 
-export function makeHero(skinColor = '#ffd23f', accent = '#ef4444'): HeroRig {
+const SPINE = new THREE.QuadraticBezierCurve3(
+  new THREE.Vector3(0.02, -0.52, 0), new THREE.Vector3(0.6, 0.14, 0), new THREE.Vector3(-0.16, 0.92, 0),
+);
+
+/** Crescente em volta da espinha. `upTo` corta a casca (com borda rasgada). */
+function crescent(upTo: number, fat: number): THREE.BufferGeometry {
+  return cached(`cr|${r3(upTo)}|${r3(fat)}`, () => {
+    const rings = 36, seg = 26;
+    const pos: number[] = [], idx: number[] = [];
+    for (let i = 0; i <= rings; i++) {
+      const u = (i / rings) * upTo;
+      const p = SPINE.getPoint(u), tg = SPINE.getTangent(u);
+      const n = new THREE.Vector3(tg.y, -tg.x, 0).normalize();
+      const r = (0.07 + 0.27 * Math.pow(Math.sin(Math.PI * (0.05 + u * 0.9)), 0.65)) * fat;
+      for (let j = 0; j <= seg; j++) {
+        const a = (j / seg) * Math.PI * 2;
+        const tear = upTo < 1 && i === rings ? Math.abs(Math.sin(a * 2.5)) * 0.12 : 0;
+        pos.push(p.x + n.x * Math.cos(a) * r + tg.x * tear, p.y + n.y * Math.cos(a) * r + tg.y * tear, Math.sin(a) * r);
+      }
+    }
+    for (let i = 0; i < rings; i++) {
+      for (let j = 0; j < seg; j++) {
+        const a = i * (seg + 1) + j, b = a + seg + 1;
+        idx.push(a, a + 1, b, b, a + 1, b + 1);
+      }
+    }
+    // tampas nas pontas
+    for (const ring of [0, rings]) {
+      const u = (ring / rings) * upTo;
+      const c = SPINE.getPoint(u);
+      const centre = pos.length / 3;
+      pos.push(c.x, c.y, 0);
+      for (let j = 0; j < seg; j++) {
+        const a = ring * (seg + 1) + j;
+        if (ring === 0) idx.push(centre, a + 1, a); else idx.push(centre, a, a + 1);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    return geo;
+  });
+}
+
+export function makeHero(accent = '#ef4444'): HeroRig {
   const group = new THREE.Group();
   const body = new THREE.Group();
   body.position.y = 0.78;
   group.add(body);
 
-  const banana = shadowed(mesh(bananaBodyGeometry(0.92), mat(skinColor, 0.48)));
-  body.add(banana);
-  // Sulcos + quina clara da casca (frente e verso, para virar sem perder detalhe)
-  body.add(bananaGrooves(0.92, 0.27, '#f5b301', 0.016));
-  const backGrooves = bananaGrooves(0.92, -0.27, '#f5b301', 0.016);
-  body.add(backGrooves);
-  const ridge = mesh(capsule(0.04, 0.8), mat('#fff3b0', 0.42), -0.31, 0, 0.27);
-  ridge.rotation.z = 0.3;
-  ridge.scale.z = 0.6;
-  body.add(ridge);
-  // Barriguinha creme discreta na parte baixa da frente (sobre a faixa do
-  // crescente, que nesta altura fica à esquerda do centro)
-  body.add(blob(0.19, mat('#fff7d6', 0.65), -0.12, -0.42, 0.24, 1.05, 0.95, 0.45));
-  // Ponta inferior marrom (o "umbigo" da banana)
-  body.add(blob(0.055, mat('#92400e', 0.7), 0.3, -0.56, 0.05, 1, 0.8, 1));
-  // Talo com anel e ponta arredondada (levemente atrás, sem disputar o rosto)
-  const stem = new THREE.Group();
-  stem.position.set(-0.12, 0.72, -0.05);
-  stem.rotation.z = -0.5;
-  const stemBody = shadowed(mesh(capsule(0.065, 0.15), mat('#65a30d', 0.65), 0, 0.05, 0));
-  const stemRing = mesh(torus(0.07, 0.022), mat('#4d7c0f', 0.65), 0, -0.02, 0);
-  stemRing.rotation.x = Math.PI / 2;
-  stem.add(stemBody, stemRing, blob(0.05, mat('#84cc16', 0.6), 0, 0.17, 0));
-  body.add(stem);
-  // Cascas abertas no topo: 3 abas CURTAS e arredondadas (cápsula achatada,
-  // sem cone/ponta), inclinadas para TRÁS do topo (z negativo) e abertas só
-  // um pouco — leem como casquinha atrás da cabeça, nunca como catavento
-  // sobre o rosto. O grupo 'peel' continua sendo girado pelo Game.tsx.
-  const peel = new THREE.Group();
-  peel.position.set(-0.08, 0.64, -0.15);
-  // Colarinho que conecta as abas ao topo do corpo (nada flutuando)
-  peel.add(blob(0.07, mat('#f5b301', 0.55), 0, 0, 0.03, 1.5, 0.62, 0.8));
-  for (let i = 0; i < 3; i++) {
-    const pivot = new THREE.Group();
-    pivot.rotation.z = (i - 1) * 0.42;
-    pivot.rotation.x = -0.52; // ponta para trás, longe do rosto
-    pivot.rotation.y = (i - 1) * 0.18;
-    const flap = shadowed(mesh(capsule(0.062, 0.15), mat(skinColor, 0.52), 0, 0.13, 0));
-    flap.scale.set(1.3, 1, 0.45);
-    const inner = mesh(capsule(0.038, 0.09), mat('#fef9c3', 0.6), 0, 0.11, 0.032);
-    inner.scale.set(1.15, 1, 0.35);
-    pivot.add(flap, inner);
-    peel.add(pivot);
-  }
-  body.add(peel);
+  // Materiais exclusivos do herói: a cor muda com o amadurecimento.
+  const skin = new THREE.MeshStandardMaterial({ color: '#b6e23a', roughness: 0.38, side: THREE.DoubleSide });
+  body.add(shadowed(mesh(crescent(1, 0.86), mat('#fff0b8', 0.6))));
+  const coatGeo = [crescent(1, 1), crescent(0.32, 1), crescent(0.58, 1), crescent(1, 1)];
+  const coat = shadowed(mesh(coatGeo[3], skin));
+  body.add(coat);
 
-  // Rosto sobre a FAIXA do crescente (nesta altura o corpo vai de x≈-0.46 a
-  // x≈0.02): olhos/bochechas centrados em x≈-0.21, nada fora da silhueta.
+  const stem = mesh(capsule(0.065, 0.16), mat('#5f8a1e', 0.65), -0.2, 1.0, 0);
+  stem.rotation.z = 0.55;
+  body.add(stem);
+
   const eyes = new THREE.Group();
-  const eL = eye(0.09); eL.position.set(-0.31, 0.3, 0.3);
-  const eR = eye(0.09); eR.position.set(-0.11, 0.3, 0.3);
+  const eL = eye(0.105); eL.position.set(0.0, 0.34, 0.31);
+  const eR = eye(0.105); eR.position.set(0.24, 0.34, 0.29);
   eyes.add(eL, eR);
   body.add(eyes);
-  body.add(brow(0.08, '#92400e', -0.32, 0.45, 0.33, 0.18));
-  body.add(brow(0.08, '#92400e', -0.1, 0.45, 0.33, -0.18));
-  body.add(blob(0.033, mat('#f59e0b', 0.55), -0.21, 0.19, 0.36, 1, 0.8, 0.7)); // narizinho
-  body.add(cheek(0.072, -0.38, 0.06, 0.29));
-  body.add(cheek(0.072, -0.05, 0.06, 0.29));
-  body.add(smile(0.082, -0.21, 0.1, 0.34));
-  // Lenço da skin: volta menor abraçando a faixa do crescente + nó + ponta
-  const scarf = new THREE.Group();
-  scarf.position.set(-0.2, -0.34, 0);
-  const scarfRing = shadowed(mesh(torus(0.24, 0.072), mat(accent, 0.78)));
-  scarfRing.rotation.x = Math.PI / 2.25;
-  scarfRing.scale.set(1, 1, 0.85);
-  const knot = blob(0.075, mat(accent, 0.78), 0.2, -0.04, 0.18, 1, 0.85, 0.85);
-  const tail = mesh(capsule(0.06, 0.16), mat(accent, 0.78), 0.24, -0.2, 0.16);
-  tail.rotation.z = 0.22;
-  tail.scale.z = 0.55;
-  const tailStripe = mesh(torus(0.062, 0.018), mat('#ffffff', 0.7), 0.27, -0.3, 0.16);
-  tailStripe.rotation.x = Math.PI / 2;
-  tailStripe.scale.set(1, 0.6, 1);
-  scarf.add(scarfRing, knot, tail, tailStripe);
-  body.add(scarf);
+  body.add(brow(0.09, '#7c4a0a', 0.0, 0.52, 0.34, 0.2), brow(0.09, '#7c4a0a', 0.25, 0.52, 0.32, -0.2));
+  body.add(cheek(0.07, -0.02, 0.16, 0.34), cheek(0.07, 0.33, 0.15, 0.28));
+  body.add(smile(0.09, 0.15, 0.18, 0.37));
 
-  const mkArm = (side: 1 | -1): THREE.Group => {
+  // Abas de casca abertas: só aparecem quando já perdeu alguma.
+  const flaps = [-1, 1].map((side) => {
     const pivot = new THREE.Group();
-    // Ombros nas bordas reais da faixa do crescente (o direito em x=0, não
-    // flutuando fora do corpo) e braço um pouco mais curto.
-    pivot.position.set(side < 0 ? -0.42 : 0, 0.08, 0);
-    const shoulder = blob(0.09, mat(skinColor, 0.55), 0, 0, 0);
-    const arm = shadowed(mesh(capsule(0.07, 0.26), mat(skinColor, 0.55), 0, -0.18, 0));
-    // Luva branca com punho e polegar
-    const cuff = mesh(torus(0.08, 0.03), mat('#ffffff', 0.6), 0, -0.34, 0);
-    cuff.rotation.x = Math.PI / 2;
-    const glove = shadowed(blob(0.11, mat('#ffffff', 0.52), 0, -0.45, 0, 1, 1.08, 1));
-    const thumb = blob(0.05, mat('#ffffff', 0.52), -side * 0.09, -0.41, 0.05, 1, 1.25, 1);
-    pivot.add(shoulder, arm, cuff, glove, thumb);
-    pivot.rotation.z = side * 0.35;
+    const flap = shadowed(mesh(capsule(0.1, 0.3), skin, 0, 0.18, 0));
+    flap.scale.set(1.2, 1, 0.34);
+    pivot.add(flap);
+    pivot.userData.side = side;
     body.add(pivot);
     return pivot;
-  };
-  const mkLeg = (side: 1 | -1): THREE.Group => {
+  });
+
+  // Lenço do visual escolhido.
+  const scarf = mesh(torus(0.29, 0.07), mat(accent, 0.75), 0.24, -0.06, 0);
+  scarf.rotation.x = Math.PI / 2.15;
+  body.add(scarf, mesh(capsule(0.06, 0.18), mat(accent, 0.75), 0.5, -0.2, 0.14));
+
+  const limb = (x: number, y: number, z: number, len: number, tip: THREE.Object3D): THREE.Group => {
     const pivot = new THREE.Group();
-    // Pernas sob a massa do corpo, levemente escalonadas em z para os tênis
-    // não se fundirem numa massa só de frente.
-    pivot.position.set(side < 0 ? -0.26 : 0.04, 0.34, side * 0.05);
-    const leg = shadowed(mesh(capsule(0.085, 0.18), mat(skinColor, 0.55), 0, -0.13, 0));
-    // Meia branca entre perna e tênis
-    const sock = mesh(capsule(0.088, 0.05), mat('#ffffff', 0.7), 0, -0.26, 0);
-    const shoe = new THREE.Group();
-    shoe.position.set(0.05, -0.32, 0);
-    const shoeBody = shadowed(blob(0.13, mat(accent, 0.48), 0, 0, 0, 1.35, 0.7, 0.95));
-    const toeCap = blob(0.095, mat('#ffffff', 0.5), 0.13, -0.015, 0, 1.05, 0.68, 1.05);
-    const sole = shadowed(mesh(roundedBox(0.38, 0.08, 0.26, 0.04), mat('#ffffff', 0.58), 0.02, -0.09, 0));
-    shoe.add(shoeBody, toeCap, sole);
-    // Cadarços: duas barrinhas brancas sobre o peito do pé
-    for (let i = 0; i < 2; i++) {
-      const lace = mesh(capsule(0.02, 0.11), mat('#ffffff', 0.6), 0.0 + i * 0.08, 0.085 - i * 0.012, 0);
-      lace.rotation.x = Math.PI / 2;
-      lace.rotation.y = (i ? -1 : 1) * 0.18;
-      shoe.add(lace);
-    }
-    pivot.add(leg, sock, shoe);
+    pivot.position.set(x, y, z);
+    pivot.add(shadowed(mesh(capsule(0.065, len), mat('#7c4a0a', 0.6), 0, -len / 2, 0)));
+    tip.position.y = -len - 0.08;
+    pivot.add(tip);
     group.add(pivot);
     return pivot;
   };
+  const shoe = () => {
+    const g = new THREE.Group();
+    g.add(shadowed(blob(0.15, mat(accent, 0.45), 0.06, 0, 0, 1.35, 0.72, 1)));
+    g.add(mesh(roundedBox(0.4, 0.07, 0.26, 0.035), mat('#ffffff', 0.55), 0.07, -0.09, 0));
+    return g;
+  };
+  const glove = () => {
+    const g = new THREE.Group();
+    g.add(shadowed(blob(0.12, mat('#ffffff', 0.45), 0, 0, 0)));
+    return g;
+  };
+  const legL = limb(-0.06, 0.4, 0.16, 0.24, shoe());
+  const legR = limb(0.28, 0.4, -0.12, 0.24, shoe());
+  const armL = limb(-0.04, 0.86, 0.36, 0.32, glove());
+  const armR = limb(0.5, 0.86, -0.16, 0.32, glove());
 
-  return { group, body, armL: mkArm(-1), armR: mkArm(1), legL: mkLeg(-1), legR: mkLeg(1), peel, eyes };
+  let layersNow = 3;
+  const setPeel = (layers: number) => {
+    layersNow = Math.max(0, Math.min(3, layers));
+    coat.visible = layersNow > 0;
+    coat.geometry = coatGeo[layersNow];
+    for (const f of flaps) {
+      const side = f.userData.side as number;
+      f.visible = layersNow > 0 && layersNow < 3;
+      f.position.set(layersNow === 2 ? 0.2 : 0.22, layersNow === 2 ? 0.16 : -0.22, side * 0.24);
+      f.rotation.set(side * 1.25, 0, -0.5 * side);
+    }
+  };
+  setPeel(3);
+  const setRipe = (color: string, spots: boolean) => {
+    skin.color.set(color);
+    freckles.visible = spots && layersNow === 3;
+  };
+  const freckles = new THREE.Group();
+  for (const [x, y, r] of [[0.28, -0.08, 0.045], [0.16, -0.3, 0.035], [0.38, 0.12, 0.03], [0.04, 0.66, 0.035]]) {
+    freckles.add(blob(r, mat('#7c4a0a', 0.8), x, y, 0.33, 1, 1.2, 0.35));
+  }
+  freckles.visible = false;
+  body.add(freckles);
+
+  return { group, body, armL, armR, legL, legR, eyes, setPeel, setRipe };
 }
 
 // ---------------------------------------------------------------- abacaxi
@@ -720,7 +735,7 @@ export function makeCoinBanana(): THREE.Group {
 
 export function makeCrate(gift: string): THREE.Group {
   const g = new THREE.Group();
-  const color = ({ heart: '#f472b6', star: '#fde047', wings: '#7dd3fc', magnet: '#f87171', triple: '#fb923c', shield: '#34d399' } as Record<string, string>)[gift] ?? '#fbbf24';
+  const color = ({ casca: '#a3e635', star: '#fde047', wings: '#7dd3fc', magnet: '#f87171', endless: '#c084fc', shield: '#34d399' } as Record<string, string>)[gift] ?? '#fbbf24';
   const wood = mat('#92400e', 0.72);
   const bodyMesh = shadowed(mesh(roundedBox(0.85, 0.85, 0.85, 0.13), mat(color, 0.52)));
   g.add(bodyMesh);
@@ -872,5 +887,75 @@ export function makeDoor(accent: string): THREE.Group {
   const sign = mesh(bananaBodyGeometry(0.34), mat('#f59e0b', 0.5), 0, 1.98, -0.29);
   const step = shadowed(mesh(roundedBox(1.5, 0.14, 0.55, 0.06), mat('#a8a29e', 0.8), 0, 0.07, -0.18));
   g.add(medallion, sign, step);
+  return g;
+}
+
+// ---------------------------------------------------------------- Sem Casca
+/** O liquidificador bravo que persegue. Base em y=0. */
+export function makeBlender(): THREE.Group {
+  const g = new THREE.Group();
+  g.add(shadowed(mesh(roundedBox(2.4, 1.3, 1.8, 0.35), mat('#e11d48', 0.3), 0, 0.65, 0)));
+  const glass = new THREE.MeshStandardMaterial({ color: '#dff3ff', roughness: 0.08, transparent: true, opacity: 0.34, side: THREE.DoubleSide });
+  g.add(mesh(new THREE.CylinderGeometry(1.3, 0.95, 3.2, 32, 1, true), glass, 0, 2.9, 0));
+  g.add(shadowed(mesh(cylinder(1.12, 0.95, 1.5, 32), mat('#fb7cb8', 0.28), 0, 2.1, 0)));
+  g.add(shadowed(mesh(cylinder(1.4, 1.4, 0.32, 32), mat('#1f2430', 0.35), 0, 4.65, 0)));
+  const eL = eye(0.24, '#7f1d1d'); eL.position.set(-0.4, 3.5, 1.1);
+  const eR = eye(0.24, '#7f1d1d'); eR.position.set(0.4, 3.5, 1.1);
+  g.add(eL, eR, brow(0.3, '#111827', -0.4, 3.88, 1.28, -0.4), brow(0.3, '#111827', 0.4, 3.88, 1.28, 0.4));
+  const blades = new THREE.Group();
+  blades.name = 'blades';
+  blades.position.y = 1.5;
+  for (const a of [0, Math.PI / 2]) {
+    const blade = mesh(roundedBox(1.7, 0.08, 0.2, 0.04), mat('#cbd5e1', 0.2));
+    blade.rotation.y = a;
+    blades.add(blade);
+  }
+  g.add(blades);
+  return g;
+}
+
+/** Foguete da volta da Lua. */
+export function makeRocket(): THREE.Group {
+  const g = new THREE.Group();
+  g.add(shadowed(mesh(capsule(0.55, 1.5), mat('#f8fafc', 0.3), 0, 1.6, 0)));
+  g.add(shadowed(mesh(new THREE.ConeGeometry(0.5, 0.9, 28), mat('#e11d48', 0.35), 0, 3.25, 0)));
+  const window_ = mesh(sphere(0.25), mat('#38bdf8', 0.12), 0, 2.0, 0.46);
+  g.add(window_, mesh(torus(0.27, 0.05), mat('#64748b', 0.4), 0, 2.0, 0.52));
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2 + Math.PI / 2;
+    const fin = shadowed(mesh(roundedBox(0.14, 0.8, 0.5, 0.06), mat('#e11d48', 0.4), Math.cos(a) * 0.6, 0.65, Math.sin(a) * 0.6));
+    fin.rotation.y = -a + Math.PI / 2;
+    g.add(fin);
+  }
+  g.add(mesh(cylinder(0.3, 0.4, 0.3), mat('#475569', 0.5), 0, 0.42, 0));
+  return g;
+}
+
+/** Casca solta: pétalas amarelas abertas (projétil, chão e bônus). */
+export function makePeel(color = '#ffd23f'): THREE.Group {
+  const g = new THREE.Group();
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2;
+    const petal = shadowed(mesh(capsule(0.09, 0.28), mat(color, 0.4), Math.cos(a) * 0.18, 0, Math.sin(a) * 0.18));
+    petal.rotation.set(Math.sin(a) * 1.15, 0, -Math.cos(a) * 1.15);
+    petal.scale.z = 0.5;
+    g.add(petal);
+  }
+  g.add(blob(0.13, mat('#fff0b8', 0.5), 0, 0.08, 0));
+  return g;
+}
+
+/** Caixa que o abacaxi joga: escura, com cara feia e um X vermelho. Base em y=0. */
+export function makeTrapCrate(): THREE.Group {
+  const g = new THREE.Group();
+  const wood = mat('#5b2a0c', 0.7);
+  g.add(shadowed(mesh(roundedBox(0.8, 0.7, 0.8, 0.08), mat('#a4480f', 0.6), 0, 0.35, 0)));
+  for (const y of [0.06, 0.64]) g.add(shadowed(mesh(roundedBox(0.88, 0.13, 0.88, 0.05), wood, 0, y, 0)));
+  for (const t of [-1, 1]) {
+    const bar = mesh(roundedBox(0.78, 0.11, 0.05, 0.02), mat('#ef4444', 0.45), 0, 0.35, 0.42);
+    bar.rotation.z = t * 0.66;
+    g.add(bar);
+  }
+  g.add(mesh(sphere(0.06), mat('#fde047', 0.3), -0.18, 0.5, 0.44), mesh(sphere(0.06), mat('#fde047', 0.3), 0.18, 0.5, 0.44));
   return g;
 }
