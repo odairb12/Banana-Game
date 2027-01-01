@@ -103,32 +103,52 @@ export function buildKitchen(course: Course): Kitchen {
     // em vez de mais de um milhão de triângulos de azulejos soltos.
     const SPAN = 7; // uma textura cobre 4 × 4 azulejos de 1,75
     const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = 256;
+    canvas.width = canvas.height = 512;
     const ctx = canvas.getContext('2d')!;
-    ctx.fillStyle = '#9aa6b4';
-    ctx.fillRect(0, 0, 256, 256);
+    // Rejunte claro e fino e azulejo com brilho suave: linhas escuras viravam um quadriculado.
+    ctx.fillStyle = pal.wall[0];
+    ctx.fillRect(0, 0, 512, 512);
+    ctx.fillStyle = 'rgba(60,70,90,0.13)';
+    ctx.fillRect(0, 0, 512, 512);
+    const rounded = (x: number, y: number, size: number, r: number) => {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + size, y, x + size, y + size, r);
+      ctx.arcTo(x + size, y + size, x, y + size, r);
+      ctx.arcTo(x, y + size, x, y, r);
+      ctx.arcTo(x, y, x + size, y, r);
+      ctx.closePath();
+    };
     for (let i = 0; i < 4; i++) {
       for (let j = 0; j < 4; j++) {
-        const x = i * 64 + 2, y = j * 64 + 2;
+        const x = i * 128 + 2, y = j * 128 + 2;
+        rounded(x, y, 124, 14);
         ctx.fillStyle = pal.wall[Math.floor(rand() * pal.wall.length)];
-        ctx.fillRect(x, y, 60, 60);
-        ctx.fillStyle = 'rgba(255,255,255,0.55)';
-        ctx.fillRect(x, y, 60, 5);
-        ctx.fillRect(x, y, 5, 60);
-        ctx.fillStyle = 'rgba(0,0,0,0.16)';
-        ctx.fillRect(x, y + 55, 60, 5);
-        ctx.fillRect(x + 55, y, 5, 60);
+        ctx.fill();
+        const shine = ctx.createLinearGradient(x, y, x + 124, y + 124);
+        shine.addColorStop(0, 'rgba(255,255,255,0.34)');
+        shine.addColorStop(0.45, 'rgba(255,255,255,0.04)');
+        shine.addColorStop(1, 'rgba(40,50,80,0.09)');
+        ctx.fillStyle = shine;
+        ctx.fill();
       }
     }
     const tex = new THREE.CanvasTexture(canvas);
     tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
     tex.colorSpace = THREE.SRGBColorSpace;
-    const wallMat = new THREE.MeshLambertMaterial({ map: tex });
+    tex.anisotropy = 4;
+    const wallMat = new THREE.MeshLambertMaterial({ map: tex, vertexColors: true });
     owned.push(tex, wallMat);
+    // Luz na altura do jogo, sombreado em cima e embaixo: dá profundidade sem custo.
+    const shade = (y: number) => (y < 2 ? 0.74 + 0.26 * Math.max(0, (y + 3) / 5) : y < 7 ? 1 : 1 - 0.3 * Math.min(1, (y - 7) / 9));
     const panel = (x1: number, x2: number, y1: number, y2: number) => {
       if (x2 - x1 <= 0.01) return;
-      const g = new THREE.PlaneGeometry(x2 - x1, y2 - y1);
+      const g = new THREE.PlaneGeometry(x2 - x1, y2 - y1, 1, 6);
       const uv = g.getAttribute('uv');
+      const position = g.getAttribute('position');
+      const tones = new Float32Array(position.count * 3);
+      for (let i = 0; i < position.count; i++) tones.fill(shade(position.getY(i) + (y1 + y2) / 2), i * 3, i * 3 + 3);
+      g.setAttribute('color', new THREE.BufferAttribute(tones, 3));
       // UV em coordenadas do mundo: os retângulos se emendam sem costura.
       for (let i = 0; i < uv.count; i++) {
         uv.setXY(i, (x1 + uv.getX(i) * (x2 - x1)) / SPAN, (y1 + uv.getY(i) * (y2 - y1)) / SPAN);
@@ -148,6 +168,16 @@ export function buildKitchen(course: Course): Kitchen {
       from = wx + 3.6;
     }
     strip(from, L + 28, -9, 19);
+    // Rodapé de armário atrás dos vãos: separa o buraco da parede.
+    const low = new THREE.MeshLambertMaterial({ color: new THREE.Color(pal.front).multiplyScalar(0.55) });
+    const rail = mat(pal.trim, 0.4);
+    owned.push(low);
+    for (let x = -28; x < L + 28; x += 14) {
+      const g = new THREE.PlaneGeometry(14, 7.6);
+      owned.push(g);
+      add(group, g, low, x + 7, -5.2, -5.35, false, true);
+      add(group, box(14, 0.28, 0.4, 0.1), rail, x + 7, -1.4, -5.25, false, true);
+    }
     const frame = mat('#ffffff', 0.3);
     for (const wx of windows) {
       const sill = new THREE.Group();
@@ -281,6 +311,34 @@ export function buildKitchen(course: Course): Kitchen {
     g.position.set(x, onShelf ? (high ? 5.2 : 1.6) : -0.6, -4.1);
     bake(g, new Set(spinners));
     group.add(g);
+  }
+
+  // Fileira alta: potes e utensílios pendurados, para a parede de cima não ficar vazia.
+  if (pal.wall.length && course.kind !== 'despensa') {
+    const tones = ['#f97316', '#0ea5e9', '#84cc16', '#ec4899', '#facc15'];
+    const dark = mat('#3f4756', 0.35);
+    for (let i = 0, x = 7; x < L; i++, x += 10 + rand() * 4) {
+      if (windows.some((wx) => Math.abs(x - wx) < 6)) continue;
+      const g = new THREE.Group();
+      if (i % 2) {
+        add(g, box(3.4, 0.24, 1, 0.1), shelfWood, 0, 0, 0);
+        for (let n = 0; n < 3; n++) {
+          const h = 0.7 + ((i + n) % 3) * 0.22;
+          add(g, cyl(0.4, 0.4, h), mat(tones[(i + n) % tones.length], 0.3), -1.05 + n * 1.05, 0.12 + h / 2, 0);
+          add(g, cyl(0.44, 0.44, 0.14), shelfWood, -1.05 + n * 1.05, 0.19 + h, 0);
+        }
+      } else {
+        add(g, cyl(0.07, 0.07, 3.6, 8), steel, 0, 1.5, 0).rotation.z = Math.PI / 2;
+        for (let n = 0; n < 3; n++) {
+          const px = -1.2 + n * 1.2;
+          add(g, box(0.14, 0.9, 0.12, 0.05), dark, px, 1, 0.05);
+          add(g, cyl(0.44 - n * 0.06, 0.44 - n * 0.06, 0.16), n === 1 ? mat(tones[i % tones.length], 0.3) : dark, px, 0.3, 0.05).rotation.x = Math.PI / 2;
+        }
+      }
+      g.position.set(x, 8.4, -4.6);
+      bake(g);
+      group.add(g);
+    }
   }
 
   // ---------- bancadas, prateleiras, gelo, esteira e chapa

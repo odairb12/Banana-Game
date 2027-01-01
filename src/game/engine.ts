@@ -129,18 +129,20 @@ export class Engine {
   private shake = 0;
   private fpsTime = 0;
   private fpsFrames = 0;
-  /** Celular começa mais leve; se ainda assim engasgar, `adapt` corta mais. */
+  /** Começa nítido; `adapt` só corta se o aparelho engasgar de verdade. */
   private phone = window.matchMedia?.('(pointer: coarse)').matches ?? false;
-  private pixelRatio = Math.min(window.devicePixelRatio || 1, this.phone ? 1.35 : 1.75);
+  private pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
   private quality = 0;
+  private slow = 0;
+  private warmup = 3;
   private calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
   private disposed = false;
 
   constructor(mount: HTMLDivElement, hooks: EngineHooks) {
     this.mount = mount;
     this.hooks = hooks;
-    // Em tela densa o serrilhado quase não aparece e o antialias custa caro.
-    this.renderer = new THREE.WebGLRenderer({ antialias: (window.devicePixelRatio || 1) < 2, powerPreference: 'high-performance' });
+    // Sem antialias as bordas ficam em escadinha; no celular ele custa pouco.
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -350,6 +352,7 @@ export class Engine {
   }
 
   private load(): void {
+    this.warmup = 3; // os primeiros quadros de uma fase engasgam sempre
     this.clearView();
     const sim = this.session.sim;
     const course = sim.course;
@@ -530,23 +533,34 @@ export class Engine {
     markBooted();
   };
 
-  /** Mede os quadros por segundo e corta qualidade em degraus enquanto engasgar. */
+  /**
+   * Corta qualidade em degraus só quando o jogo fica mesmo lento: abaixo de 26
+   * quadros por segundo em duas medidas seguidas. Carregar fase e economia de
+   * bateria (30 por segundo) não contam, e a imagem nunca desce de 1,25x.
+   */
   private adapt(raw: number): void {
-    if (raw > 0.25 || document.hidden) { this.fpsTime = 0; this.fpsFrames = 0; return; } // aba voltando
+    if (raw > 0.25 || document.hidden || this.hooks.getScreen() !== 'playing') {
+      this.fpsTime = 0;
+      this.fpsFrames = 0;
+      return;
+    }
+    if (this.warmup > 0) { this.warmup -= raw; return; }
     this.fpsTime += raw;
     this.fpsFrames += 1;
-    if (this.fpsTime < 1.5) return;
+    if (this.fpsTime < 2) return;
     const fps = this.fpsFrames / this.fpsTime;
     this.fpsTime = 0;
     this.fpsFrames = 0;
-    if (fps >= 48 || this.quality >= 3) return;
+    this.slow = fps < 26 ? this.slow + 1 : 0;
+    if (this.slow < 2 || this.quality >= 3) return;
+    this.slow = 0;
     this.quality += 1;
     if (this.quality === 1) {
-      this.pixelRatio = Math.min(this.pixelRatio, 1);
+      this.pixelRatio = Math.min(this.pixelRatio, 1.5);
     } else if (this.quality === 2) {
-      this.sun.castShadow = false;
+      this.pixelRatio = Math.min(this.pixelRatio, 1.25);
     } else {
-      this.pixelRatio = 0.75;
+      this.sun.castShadow = false;
     }
     this.renderer.setPixelRatio(this.pixelRatio);
     this.resize();
@@ -570,8 +584,8 @@ export class Engine {
     hero.group.rotation.y = 0.22 * p.facing;
     hero.legL.rotation.z = air ? 0.6 : swing;
     hero.legR.rotation.z = air ? -0.4 : -swing;
-    hero.armL.rotation.z = air ? -2.3 : -swing * 0.8 - 0.15;
-    hero.armR.rotation.z = air ? 2.4 : swing * 0.8 + 0.2;
+    hero.armL.rotation.z = air ? -2.3 : -swing * 0.5 - 0.75; // aberto, para não riscar o rosto
+    hero.armR.rotation.z = air ? 2.4 : swing * 0.5 + 0.75;
     this.squashVel += (-this.squash * 180 - this.squashVel * 13) * dt;
     this.squash += this.squashVel * dt;
     const sy = 1 + (this.calm ? 0 : this.squash * 0.15 + clamp(p.vy * 0.01, -0.1, 0.15));
@@ -746,8 +760,8 @@ export class Engine {
     const menu = this.hooks.getScreen() === 'menu';
     const aspect = this.camera.aspect || 1.7;
     const portrait = aspect < 1;
-    // Retrato mostra pelo menos 9,5 unidades de largura, para dar tempo de reagir.
-    const visibleH = portrait ? Math.max(13.5, 9.5 / aspect) : 11;
+    // Retrato mostra pelo menos 8,6 unidades de largura, para dar tempo de reagir.
+    const visibleH = portrait ? Math.max(13, 8.6 / aspect) : 10.5;
     const lift = portrait ? visibleH * 0.2 : 2.6;
     const dist = visibleH / (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)));
     if (menu) {
