@@ -328,7 +328,7 @@ export class Engine {
     };
     const enemies = sim.enemies.map((enemy) => {
       const scale = enemy.boss ? course.boss!.scale : 0.92;
-      const rig = makeMonster(enemy.kind % 12, scale);
+      const rig = makeMonster(enemy.boss ? enemy.kind : enemy.kind % 12, scale);
       put(rig.group, enemy.x, enemy.y);
       const pips: THREE.Mesh[] = [];
       if (enemy.maxHp > 1) {

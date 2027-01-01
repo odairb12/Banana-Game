@@ -133,6 +133,7 @@ export class Sim {
   private wingUsed = false;
   /** Quique (pisada, trampolim, casca no ar): sobe tudo mesmo sem segurar o pulo. */
   private bounce = false;
+  private barrierSaid = 0;
   private jumped = false;
   private waterStart: number | null = null;
   private respawn: { x: number; y: number };
@@ -337,7 +338,11 @@ export class Sim {
       if (this.jumped) { this.landings.push(p.x); this.jumped = false; }
     }
 
-    if (this.boss?.alive && p.x > c.goal.x - 2.6) { p.x = c.goal.x - 2.6; if (p.vx > 0) p.vx = 0; }
+    if (this.boss?.alive && p.x > c.goal.x - 2.6) {
+      p.x = c.goal.x - 2.6;
+      if (p.vx > 0) p.vx = 0;
+      if (this.t >= this.barrierSaid) { this.barrierSaid = this.t + 4; this.say('A barreira só abre quando o rei podre cair: pise ou jogue casca', 3); }
+    }
     p.x = clamp(p.x, -5.4, c.length - 1);
 
     this.stepEnemies(dt);

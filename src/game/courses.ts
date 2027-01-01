@@ -254,11 +254,11 @@ const SPECS: Spec[] = [
       gap(b, 2.6); ground(b, 8, 0, { belt: 2.6 });
       gap(b, 3.2); ground(b, 7); shelf(b, -3.5, 2.4, 3.4);
       ground(b, 9, 0, { belt: -2.8 }); enemy(b, 4, { patrol: 1.5 });
-      stairs(b, 3); ground(b, 7);
+      stairs(b, 2); ground(b, 7);
       const robot = mark(b, 4.5);
       const checkpoint = mark(b, 3);
       door(b, 1.6);
-      stairs(b, 3, false, { belt: -1.8 }); ground(b, 6, 0, { belt: 2.4 }); peel(b, 3);
+      stairs(b, 2, false, { belt: -1.8 }); ground(b, 6, 0, { belt: 2.4 }); peel(b, 3);
       moving(b, 8); ground(b, 8, 0, { belt: -2.6 }); crate(b, 4, 'magnet'); enemy(b, 2.5, { fly: true });
       gap(b, 3); ground(b, 6, 0, { belt: 3 }); gap(b, 3.4); ground(b, 13); enemy(b, 8); enemy(b, 4, { hop: true });
       return { checkpoint, robot };
