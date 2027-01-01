@@ -6,6 +6,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import type { Course, WorldKind } from './courses.ts';
 import type { Solid } from './physics.ts';
 import { compact } from './optimize';
+import { waterBox } from './toys3d';
 
 export interface Palette {
   sky: string; dusk: string; wall: string[]; top: string; front: string; trim: string; accent: string;
@@ -421,7 +422,7 @@ export function buildKitchen(course: Course): Kitchen {
   let water: THREE.Mesh | null = null;
   if (course.water) {
     const w = course.water.x2 - course.water.x1;
-    water = add(group, box(w, 14, 4, 0.05), mat('#22b8e6', 0.06, { transparent: true, opacity: 0.62 }), course.water.x1 + w / 2, course.water.from - 7, 0.2, false, true);
+    water = add(group, geo('water', () => waterBox(w, 14, 4)), mat('#22b8e6', 0.06, { transparent: true, opacity: 0.62 }), course.water.x1 + w / 2, course.water.from - 7, 0.2, false, true);
   }
 
   return {

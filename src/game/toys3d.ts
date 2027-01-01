@@ -56,3 +56,50 @@ export function makeVent(): THREE.Group {
   add(g, geo('mouth', () => new THREE.TorusGeometry(0.34, 0.07, 8, 20)), mat('#e2e8f0', 0.3), 0, 0.24).rotation.x = Math.PI / 2;
   return g;
 }
+
+// ------------------------------------------------------------- partículas e água
+
+/** Bolinha desenhada na hora: miolo cheio até `core` e borda que some aos poucos. */
+function roundTexture(core: number): THREE.DataTexture {
+  const size = 64;
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const r = Math.hypot((x + 0.5) / size - 0.5, (y + 0.5) / size - 0.5) * 2;
+      const u = Math.min(1, Math.max(0, (1 - r) / (1 - core)));
+      data.set([255, 255, 255, Math.round(255 * u * u * (3 - 2 * u))], (y * size + x) * 4);
+    }
+  }
+  const texture = new THREE.DataTexture(data, size, size);
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/** Um lote de partículas redondas, sempre de frente para a câmera. */
+export function makePuffs(count: number, core: number, opacity: number): THREE.InstancedMesh {
+  const material = new THREE.MeshBasicMaterial({ map: roundTexture(core), transparent: true, opacity, depthWrite: false });
+  const mesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), material, count);
+  mesh.frustumCulled = false;
+  mesh.count = 0;
+  return mesh;
+}
+
+/** Bloco de água com o topo dividido, para poder ondular. */
+export function waterBox(w: number, h: number, d: number): THREE.BoxGeometry {
+  return new THREE.BoxGeometry(w, h, d, Math.max(6, Math.min(200, Math.ceil(w * 4))), 1, 1);
+}
+
+/** Mexe só os vértices de cima: duas ondas somadas, no lugar do mundo em x. */
+export function ripple(mesh: THREE.Mesh, t: number): void {
+  const geometry = mesh.geometry as THREE.BoxGeometry;
+  const top = geometry.parameters.height / 2;
+  const at = geometry.getAttribute('position') as THREE.BufferAttribute;
+  for (let i = 0; i < at.count; i++) {
+    if (at.getY(i) <= 0) continue;
+    const x = at.getX(i) + mesh.position.x;
+    at.setY(i, top + Math.sin(x * 2.6 + t * 3) * 0.09 + Math.sin(x * 5.3 - t * 4.2) * 0.04);
+  }
+  at.needsUpdate = true;
+}

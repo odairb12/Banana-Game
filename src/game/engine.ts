@@ -13,7 +13,7 @@ import {
   type HeroRig, type MonsterRig,
 } from './characters';
 import { buildKitchen, type Kitchen } from './kitchen';
-import { makeMelon, makePan, makePepper, makeVent } from './toys3d';
+import { makeMelon, makePan, makePepper, makeVent, makePuffs, waterBox, ripple } from './toys3d';
 import { compact } from './optimize';
 import { POWERS, STAGE_NAMES, groundAt, hotPhase, type Enemy, type PowerId, type Sim, type SimEvent, ventOn, windAt } from './sim';
 import { Session, type Hand } from './session';
@@ -49,6 +49,7 @@ const damp = (cur: number, target: number, rate: number, dt: number) => cur + (t
 const RIPE_COLORS = [new THREE.Color('#b6e23a'), new THREE.Color('#ffd23f'), new THREE.Color('#e8a12a'), new THREE.Color('#a8641f')];
 
 interface View {
+  pools: THREE.Mesh[];
   slips: THREE.Object3D[]; melons: THREE.Object3D[]; pans: THREE.Object3D[]; peppers: THREE.Object3D[]; vents: THREE.Object3D[];
   sim: Sim;
   root: THREE.Group;
@@ -72,7 +73,8 @@ interface View {
 const modelCache = new Map<string, THREE.BufferGeometry>();
 const modelPaint = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0 });
 const pipGeometry = new THREE.SphereGeometry(0.11, 8, 6);
-const waterGeometry = new THREE.BoxGeometry(1, 1, 1);
+/** spark cai; bubble e gust flutuam; steam sobe e incha. */
+type SparkKind = 'spark' | 'bubble' | 'gust' | 'steam';
 const waterMaterial = new THREE.MeshLambertMaterial({ color: '#38bdf8', transparent: true, opacity: 0.55, depthWrite: false });
 const pipMaterial = new THREE.MeshBasicMaterial({ color: '#ef4444' });
 
@@ -112,7 +114,8 @@ export class Engine {
   /** Banana fantasma do Eco. */
   private ghost: THREE.Group | null = null;
   private particles: THREE.InstancedMesh;
-  private sparks: { x: number; y: number; vx: number; vy: number; life: number; color: THREE.Color }[] = [];
+  private sparks: { x: number; y: number; vx: number; vy: number; life: number; max: number; kind: SparkKind; color: THREE.Color }[] = [];
+  private smoke!: THREE.InstancedMesh;
   private keys = new Set<string>();
   private touch = { move: 0, jump: false, peel: false };
   private jumpQueued = false;
@@ -169,10 +172,9 @@ export class Engine {
     this.sun.shadow.normalBias = 0.035;
     this.scene.add(this.sun, this.sun.target, this.hemi, this.fill, this.fill.target);
 
-    this.particles = new THREE.InstancedMesh(new THREE.BoxGeometry(0.13, 0.13, 0.13), new THREE.MeshBasicMaterial(), 240);
-    this.particles.frustumCulled = false;
-    this.particles.count = 0;
-    this.scene.add(this.particles);
+    this.particles = makePuffs(240, 0.6, 1);
+    this.smoke = makePuffs(240, 0, 0.75);
+    this.scene.add(this.particles, this.smoke);
 
     this.refreshSkin();
     this.makeGhost();
@@ -379,6 +381,7 @@ export class Engine {
     this.scene.remove(v.root);
     v.kitchen.dispose();
     for (const part of v.coins) part.mesh.dispose();
+    for (const pool of v.pools) pool.geometry.dispose();
     if (v.barrier) {
       v.barrier.geometry.dispose();
       (v.barrier.material as THREE.Material).dispose();
@@ -457,14 +460,15 @@ export class Engine {
     const pans = sim.pans.map((p) => put(makePan(), p.x, p.y, -0.1));
     const peppers = sim.peppers.map((p) => put(makePepper(), p.x, p.y + 0.6));
     const vents = (course.vents ?? []).map((v) => put(makeVent(), v.x, v.y));
+    const pools: THREE.Mesh[] = [];
     for (const pool of course.pools ?? []) {
-      const water = new THREE.Mesh(waterGeometry, waterMaterial);
-      water.scale.set(pool.x2 - pool.x1, 3, 3.3);
+      const water = new THREE.Mesh(waterBox(pool.x2 - pool.x1, 3, 3.3), waterMaterial);
+      pools.push(water);
       water.position.set((pool.x1 + pool.x2) / 2, pool.y - 1.5, 0);
       root.add(water);
     }
     this.scene.add(root);
-    this.view = { slips, melons, pans, peppers, vents, sim, root, kitchen, enemies, coins, crates, springs, pickups, traps: new Map(), peels: new Map(), pine, blender, robot, door, checkpoint, barrier };
+    this.view = { pools, slips, melons, pans, peppers, vents, sim, root, kitchen, enemies, coins, crates, springs, pickups, traps: new Map(), peels: new Map(), pine, blender, robot, door, checkpoint, barrier };
 
     const pal = kitchen.palette;
     this.sun.color.set(pal.sun);
@@ -483,9 +487,9 @@ export class Engine {
   }
 
   /** Uma partícula com rumo certo (vento, vapor, bolha). */
-  private drift(x: number, y: number, vx: number, vy: number, color: string, life: number): void {
+  private drift(x: number, y: number, vx: number, vy: number, color: string, life: number, kind: SparkKind = 'bubble'): void {
     if (this.sparks.length >= 240) return;
-    this.sparks.push({ x, y, vx, vy, life, color: new THREE.Color(color) });
+    this.sparks.push({ x, y, vx, vy, life, max: life, kind, color: new THREE.Color(color) });
   }
 
   private burst(x: number, y: number, color: string, n = 10, speed = 3.5): void {
@@ -494,7 +498,8 @@ export class Engine {
     for (let i = 0; i < count && this.sparks.length < 240; i++) {
       const a = Math.random() * Math.PI * 2;
       const v = speed * (0.4 + Math.random() * 0.8);
-      this.sparks.push({ x, y, vx: Math.cos(a) * v, vy: Math.abs(Math.sin(a)) * v + 2, life: 0.5 + Math.random() * 0.4, color: c });
+      const life = 0.5 + Math.random() * 0.4;
+      this.sparks.push({ x, y, vx: Math.cos(a) * v, vy: Math.abs(Math.sin(a)) * v + 2, life, max: life, kind: 'spark', color: c });
     }
   }
 
@@ -732,15 +737,16 @@ export class Engine {
     const course = sim.course;
     (course.vents ?? []).forEach((vent, n) => {
       v.vents[n].visible = near(vent.x);
-      if (!near(vent.x) || dt <= 0 || !ventOn(vent, sim.t)) return;
-      this.drift(vent.x + (Math.random() - 0.5) * 0.9, vent.y + 0.3, (Math.random() - 0.5) * 1.2, 7 + Math.random() * 3, '#f1f5f9', 0.55);
+      if (!near(vent.x) || dt <= 0 || !ventOn(vent, sim.t) || Math.random() > 0.6) return;
+      this.drift(vent.x + (Math.random() - 0.5) * 0.5, vent.y + 0.3, (Math.random() - 0.5) * 1.4, 8 + Math.random() * 3, '#f8fafc', 0.75, 'steam');
     });
     const wind = windAt(course, p.x, sim.t);
     if (Math.abs(wind) > 0.4 && dt > 0 && !this.calm) {
       // Rajada: folhas e riscos correndo no sentido do vento.
       for (let i = 0; i < 2; i++) {
-        this.drift(p.x - Math.sign(wind) * 4 + (Math.random() - 0.5) * 14, p.y + Math.random() * 6, wind * 4.5, 2 + Math.random() * 2,
-          Math.random() < 0.7 ? '#ffffff' : '#a3e635', 0.45);
+        const leaf = Math.random() > 0.7;
+        this.drift(p.x - Math.sign(wind) * 4 + (Math.random() - 0.5) * 14, p.y + Math.random() * 6, wind * 4.5, (Math.random() - 0.5) * 0.8,
+          leaf ? '#a3e635' : '#ffffff', 0.45, leaf ? 'bubble' : 'gust');
       }
     }
     for (const pool of course.pools ?? []) {
@@ -818,24 +824,39 @@ export class Engine {
       else o.rotation.z = Math.sin(t * 2 + o.userData.sway) * 0.07;
     }
     k.clouds.forEach((cloud, n) => { cloud.position.x += Math.sin(t * 0.2 + n) * dt * 0.12; });
-    if (k.water && sim.course.water) k.water.position.y = (sim.waterY ?? sim.course.water.from) - 7 + Math.sin(t * 2.4) * 0.05;
+    if (k.water && sim.course.water) {
+      k.water.position.y = (sim.waterY ?? sim.course.water.from) - 7 + Math.sin(t * 2.4) * 0.05;
+      ripple(k.water, t);
+    }
+    for (const pool of v.pools) ripple(pool, t);
 
-    // faíscas
+    // faíscas, fumaça e vento
     const m4 = this.tmpMatrix;
-    let n = 0;
+    let dots = 0;
+    let clouds = 0;
     this.sparks = this.sparks.filter((s) => s.life > 0);
     for (const s of this.sparks) {
       s.life -= dt;
-      s.vy -= 9 * dt;
+      if (s.kind === 'spark') s.vy -= 9 * dt;
+      else if (s.kind === 'steam') { const drag = Math.max(0, 1 - 1.4 * dt); s.vx *= drag; s.vy *= drag; }
       s.x += s.vx * dt;
       s.y += s.vy * dt;
-      this.particles.setMatrixAt(n, m4.makeTranslation(s.x, s.y, 0.6));
-      this.particles.setColorAt(n, s.color);
-      n += 1;
+      const fade = Math.min(1, Math.max(0, s.life) * 4); // encolhe para sumir
+      const size = (s.kind === 'steam' ? 0.55 + (s.max - s.life) * 1.5 : 0.18) * fade;
+      if (s.kind === 'gust') m4.makeScale(1.4 * fade, 0.11, 1);
+      else m4.makeScale(size, size, 1);
+      m4.setPosition(s.x, s.y, 0.6);
+      const batch = s.kind === 'steam' ? this.smoke : this.particles;
+      const n = s.kind === 'steam' ? clouds++ : dots++;
+      batch.setMatrixAt(n, m4);
+      batch.setColorAt(n, s.color);
     }
-    this.particles.count = n;
-    this.particles.instanceMatrix.needsUpdate = true;
-    if (this.particles.instanceColor) this.particles.instanceColor.needsUpdate = true;
+    this.particles.count = dots;
+    this.smoke.count = clouds;
+    for (const batch of [this.particles, this.smoke]) {
+      batch.instanceMatrix.needsUpdate = true;
+      if (batch.instanceColor) batch.instanceColor.needsUpdate = true;
+    }
   }
 
   private resize = () => {
