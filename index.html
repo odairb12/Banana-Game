@@ -7,34 +7,12 @@
     <meta name="description" content="Banana Chase 3D — capture o abacaxi fugitivo em 10 fases, colete bananas e derrote o Gorilla King." />
     <title>Banana Chase 3D</title>
     <style>html,body,#root{height:100%;margin:0;background:#022c22}</style>
-    <script>
-      // Diagnóstico pré-bundle: registra etapa, erros e watchdog. Nunca tela branca muda.
-      window.__bananaLogs = window.__bananaLogs || [];
-      window.__bananaBootStep = 'html:inline';
-      window.__bananaLog = function (level, event, data) {
-        window.__bananaLogs.push({ t: Math.round(performance.now()), level: level, event: event, data: data });
-        console[level === 'error' ? 'error' : 'log']('[banana] ' + event, data || '');
-      };
-      window.__bananaLog('info', 'boot:html:inline', { href: location.href, ua: navigator.userAgent, viewport: [innerWidth, innerHeight] });
-      addEventListener('error', function (e) {
-        var t = e.target;
-        if (t && t !== window && (t.src || t.href)) window.__bananaLog('error', 'resource:failed', t.src || t.href);
-        else if (e.message) window.__bananaLog('error', 'window.onerror:pre-bundle', e.message + ' @ ' + (e.filename || '') + ':' + (e.lineno || ''));
-      }, true);
-      setTimeout(function () {
-        if (window.__bananaBooted) return;
-        var el = document.getElementById('banana-loading');
-        if (!el) return;
-        el.innerHTML = '🍌 O jogo demorou para abrir.<br><small>Última etapa: ' + (window.__bananaBootStep || '?') + '</small><br><br>' +
-          '<button onclick="location.reload()" style="padding:12px 18px;border-radius:12px;border:0;background:#facc15;font-weight:800">Recarregar</button> ' +
-          '<a href="?debug=1" style="color:#fef08a;font-weight:800">Abrir com diagnóstico</a>' +
-          '<pre style="text-align:left;white-space:pre-wrap;font-size:11px;max-height:35vh;overflow:auto;background:#0008;padding:10px;border-radius:10px">' +
-          window.__bananaLogs.map(function (l) { return l.t + 'ms [' + l.level + '] ' + l.event + ' ' + (l.data ? JSON.stringify(l.data) : ''); }).join('\n').replace(/</g, '&lt;') + '</pre>';
-      }, 10000);
-    </script>
+    <!-- Diagnóstico pré-bundle externo: mantém a CSP em script-src 'self'
+         (sem script inline). Síncrono e antes do bundle, de propósito. -->
+    <script src="/boot.js"></script>
   </head>
   <body>
-    <div id="root"><div id="banana-loading" style="min-height:100dvh;display:grid;place-items:center;background:#022c22;color:#fef08a;font-family:system-ui,sans-serif;font-weight:800;text-align:center;padding:24px"><div>🍌 Carregando Banana Chase 3D…<br><small id="banana-boot-step">Etapa: html:inline</small></div></div></div><noscript><div style="padding:24px;font-family:system-ui,sans-serif">Ative o JavaScript para jogar.</div></noscript>
-    <script type="module" src="/src/main.tsx" onerror="window.__bananaLog&&window.__bananaLog('error','bundle:failed','/src/main.tsx')"></script>
+    <div id="root"><div id="banana-loading" style="min-height:100dvh;display:grid;place-items:center;background:#022c22;color:#fef08a;font-family:system-ui,sans-serif;font-weight:800;text-align:center;padding:24px"><div>🍌 Carregando Banana Chase 3D…<br><small id="banana-boot-step">Etapa: html:boot.js</small></div></div></div><noscript><div style="padding:24px;font-family:system-ui,sans-serif">Ative o JavaScript para jogar.</div></noscript>
+    <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
