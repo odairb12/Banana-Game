@@ -123,3 +123,39 @@ test('quem zerou as dez primeiras entra na fase 11', () => {
   assert.equal(session.level, 11);
   assert.ok(session.sim.slips.length);
 });
+
+test('o abacaxi em fuga não fica preso em casca do chão, em nenhuma fase', () => {
+  for (let level = 1; level <= 20; level++) {
+    const sim = new Sim(addToys(buildCourse(level)));
+    const pine = sim.pine;
+    if (!pine || sim.course.boss) continue;
+    let still = 0;
+    for (let i = 0; i < 200 / DT && pine.x < sim.course.goal.x; i++) {
+      // a banana vem 8 atrás, no ar: só o abacaxi pisa no chão
+      Object.assign(sim.player, { x: pine.x - 8, y: -50, grounded: false });
+      const x = pine.x;
+      sim.stepToys(DT);
+      sim.stepPineapple(DT);
+      still = pine.x - x < 1e-6 ? still + DT : 0;
+      assert.ok(still < 0.4, `fase ${level}: parado em x=${pine.x.toFixed(1)}`);
+    }
+    assert.equal(pine.x, sim.course.goal.x, `fase ${level}: não chegou ao fim`);
+  }
+});
+
+test('o abacaxi parado numa casca do chão não cai de novo sem parar', () => {
+  const sim = new Sim(flat({ slips: [{ x: 10, y: 0 }] }));
+  sim.player.x = -8;
+  Object.assign(sim.pine, { x: 10, y: 0 });
+  const events = run(sim, 20);
+  assert.equal(events.filter((e) => e.type === 'slip').length, 1);
+  assert.ok(sim.pine.x > 11 && sim.pine.stun === 0);
+});
+
+test('a casca que você joga continua derrubando o abacaxi', () => {
+  const sim = new Sim(flat());
+  Object.assign(sim.pine, { x: 5, y: 0 });
+  sim.peels.push({ x: 5, y: 0, vx: 0, vy: 0, life: 8, onGround: true, dead: false });
+  run(sim, 0.1);
+  assert.ok(sim.pine.stun > 2);
+});

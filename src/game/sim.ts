@@ -45,7 +45,7 @@ export interface Pickup { x: number; y: number; taken: boolean }
 export interface FloorItem { x: number; y: number; back: number }
 export interface Melon { x: number; y: number; vx: number; vy: number; homeX: number; homeY: number; gone: number }
 export interface Pan { x: number; y: number; ring: number; cool: number }
-export interface Pineapple { x: number; y: number; stun: number; partner: boolean; throwIn: number }
+export interface Pineapple { x: number; y: number; stun: number; slide: number; partner: boolean; throwIn: number }
 
 export type SimEvent =
   | { type: 'jump' | 'doubleJump' | 'peel' | 'noPeel' | 'spring' | 'checkpoint' | 'clear' | 'pineSlip' | 'bossDown' }
@@ -275,7 +275,7 @@ export class Sim {
   }
 
   /** Casca no chão: qualquer um que pisa escorrega. Devolve true se alguém pisou. */
-  private stepOnPeel(x: number, y: number): boolean {
+  private stepOnPeel(x: number, y: number, thrown = false): boolean {
     const p = this.player;
     const protectedNow = this.powers.has('star') || this.powers.has('turbo');
     if (!protectedNow && this.slipping <= 0 && p.grounded && Math.abs(p.x - x) < 0.45 && Math.abs(p.y - y) < 0.3) {
@@ -290,7 +290,13 @@ export class Sim {
       return true;
     }
     const pine = this.pine;
-    if (pine && !pine.partner && pine.stun <= 0 && Math.abs(pine.x - x) < 0.5 && Math.abs(pine.y - y) < 0.5 && pine.x < this.course.goal.x - 0.5) {
+    if (pine && !pine.partner && pine.stun <= 0 && pine.slide <= 0 && Math.abs(pine.x - x) < 0.5 && Math.abs(pine.y - y) < 0.5 && pine.x < this.course.goal.x - 0.5) {
+      // Casca do cenário só o faz deslizar para a frente; quem o derruba é a sua.
+      if (!thrown) {
+        pine.slide = 0.6;
+        this.emit({ type: 'slip', x, y });
+        return true;
+      }
       pine.stun = 2.4;
       this.gain(300);
       this.emit({ type: 'pineSlip' });
@@ -320,7 +326,7 @@ export class Sim {
     for (const pe of this.peels) {
       if (!pe.onGround || pe.dead) continue;
       // A casca que você joga também fica no chão esperando alguém pisar.
-      if (pe.life < 10.5 && this.stepOnPeel(pe.x, pe.y)) pe.dead = true;
+      if (pe.life < 10.5 && this.stepOnPeel(pe.x, pe.y, true)) pe.dead = true;
     }
     for (const s of this.peppers) {
       if (s.back > 0) { s.back -= dt; continue; }
@@ -424,7 +430,7 @@ export class Sim {
     const c = this.course;
     if (!c.hasPineapple) { this.pine = null; return; }
     const x = c.boss ? c.goal.x : Math.min(c.goal.x, this.player.x + 10);
-    this.pine = { x, y: groundAt(c, x) ?? c.goal.y, stun: 0, partner: false, throwIn: 5 };
+    this.pine = { x, y: groundAt(c, x) ?? c.goal.y, stun: 0, slide: 0, partner: false, throwIn: 5 };
   }
 
   private say(text: string, secs = 2.2): void { this.events.push({ type: 'msg', text, secs }); }
@@ -929,6 +935,9 @@ export class Sim {
     const d = pine.x - p.x;
     if (pine.partner) {
       pine.x += (p.x + 1.5 - pine.x) * Math.min(1, dt * 6);
+    } else if (pine.slide > 0) {
+      pine.slide -= dt;
+      pine.x = Math.min(c.goal.x, pine.x + 9 * dt);
     } else if (!c.boss && pine.stun <= 0 && pine.x < c.goal.x) {
       const speed = d < 5 ? 8.2 : d < 9 ? 5.2 : d < 14 ? 2.2 : 0;
       pine.x = Math.min(c.goal.x, pine.x + speed * dt);

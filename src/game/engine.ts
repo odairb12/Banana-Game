@@ -782,7 +782,7 @@ export class Engine {
     if (v.pine && sim.pine) {
       const running = !sim.pine.partner && sim.pine.stun <= 0 && sim.pine.x < sim.course.goal.x && sim.pine.x - p.x < 14;
       v.pine.position.set(sim.pine.x, sim.pine.y + (sim.pine.stun > 0 ? 0.25 : Math.abs(Math.sin(t * (running ? 11 : 3.4))) * 0.16), -0.15);
-      v.pine.rotation.z = sim.pine.stun > 0 ? Math.PI / 2.4 : running ? -0.18 : 0;
+      v.pine.rotation.z = sim.pine.stun > 0 ? Math.PI / 2.4 : sim.pine.slide > 0 ? 0.55 : running ? -0.18 : 0;
       v.pine.rotation.y = Math.sin(t * 1.8) * 0.3;
       const arm = v.pine.getObjectByName('armR');
       if (arm) arm.rotation.z = -0.9 + Math.sin(t * 7) * 0.55;
