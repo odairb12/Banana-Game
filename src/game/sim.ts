@@ -95,7 +95,11 @@ export function trapSpot(course: Course, x: number, traps: Trap[]): number | nul
 }
 
 export interface Carry { layers?: number; bananas?: number; score?: number }
-export interface SimOptions extends Carry { learned?: number[] }
+export interface SimOptions extends Carry {
+  learned?: number[];
+  /** Fácil: dois pulos a mais no ar e queda planando. */
+  assist?: boolean;
+}
 
 export class Sim {
   course: Course;
@@ -131,6 +135,8 @@ export class Sim {
   private comboTimer = 0;
   private airUsed = false;
   private wingUsed = false;
+  readonly assist: boolean;
+  private airJumps = 0;
   /** Quique (pisada, trampolim, casca no ar): sobe tudo mesmo sem segurar o pulo. */
   private bounce = false;
   private barrierSaid = 0;
@@ -144,6 +150,7 @@ export class Sim {
     this.course = course;
     this.player = newPlayer(course.start.x, course.start.y);
     this.respawn = { ...course.start };
+    this.assist = !!opts.assist;
     this.layers = opts.layers ?? 3;
     this.bananas = opts.bananas ?? 0;
     this.score = opts.score ?? 0;
@@ -328,10 +335,20 @@ export class Sim {
       jumpPressed = false;
       this.emit({ type: 'doubleJump' });
     }
+    if (this.assist && airborne) {
+      if (jumpPressed && this.airJumps < 2) {
+        p.vy = PHYS.jumpVel * 0.85;
+        this.airJumps += 1;
+        this.bounce = true;
+        jumpPressed = false;
+        this.emit({ type: 'doubleJump' });
+      }
+      if (input.jumpHeld && p.vy < -3.5) p.vy = -3.5; // planando
+    }
 
     if (p.vy <= 0) this.bounce = false;
     stepPlayer(p, { move: input.move, jumpPressed, jumpHeld: input.jumpHeld || this.bounce, run: input.run }, c.solids, dt, env);
-    if (p.grounded) { this.airUsed = false; this.wingUsed = false; }
+    if (p.grounded) { this.airUsed = false; this.wingUsed = false; this.airJumps = 0; }
     if (p.justJumped) { this.jumped = true; this.emit({ type: 'jump' }); }
     if (p.justLanded > 0) {
       this.emit({ type: 'land', power: p.justLanded });

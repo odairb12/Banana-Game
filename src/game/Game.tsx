@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, ty
 import { checkWebGL } from '../debug';
 import { Engine, SKINS, type Hud, type Screen } from './engine';
 import UpdateBox from './UpdateBox';
+import { DIFFICULTIES, readDifficulty, type Difficulty } from './difficulty';
 import { LEVELS } from './courses';
 import { LAST_LEVEL, readProgress, type Hand } from './session';
 import { touchFromPointers, type TouchAction } from './physics';
@@ -30,6 +31,7 @@ export default function Game() {
   const [muted, setMuted] = useState(false);
   const [board, setBoard] = useState(() => read('banana-hud', '0') === '1');
   const [skin, setSkin] = useState(() => Number(read('banana-skin', '0')) || 0);
+  const [difficulty, setDifficulty] = useState<Difficulty>(() => readDifficulty({ getItem: (key) => read(key, '') || null }));
   const [active, setActive] = useState<Set<TouchAction>>(new Set());
   const [rps, setRps] = useState<{ mine: Hand; robot: Hand; outcome: 'win' | 'lose' | 'draw'; points: number } | null>(null);
 
@@ -105,6 +107,7 @@ export default function Game() {
     if (document.fullscreenElement) void document.exitFullscreen();
     else void document.documentElement.requestFullscreen?.().catch(() => undefined);
   };
+  const chooseDifficulty = (id: Difficulty) => { setDifficulty(id); engine()?.setDifficulty(id); };
   const play = (level: number) => { setRps(null); engine()?.play(level); };
 
   if (failed) {
@@ -235,6 +238,17 @@ export default function Game() {
                 className="mt-3 rounded-full border-b-[6px] border-amber-600 bg-yellow-400 px-10 py-3 text-2xl font-black text-yellow-950 shadow-2xl active:translate-y-1">
                 ▶ JOGAR
               </button>
+              <div role="group" aria-label="Dificuldade" className="mt-3 flex gap-1 rounded-full bg-black/65 p-1">
+                {DIFFICULTIES.map((d) => (
+                  <button key={d.id} aria-pressed={difficulty === d.id} onClick={() => chooseDifficulty(d.id)}
+                    className={`rounded-full px-4 py-2 text-sm font-black ${difficulty === d.id ? 'bg-yellow-400 text-yellow-950' : 'text-white'}`}>
+                    {d.name}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-1 max-w-xs rounded-xl bg-black/65 px-3 py-1 text-xs font-semibold text-white">
+                {DIFFICULTIES.find((d) => d.id === difficulty)?.hint}
+              </p>
               <ul className="mt-3 max-w-sm rounded-2xl bg-black/65 px-4 py-2 text-left text-sm font-semibold leading-snug text-white">
                 <li>A casca é sua vida. Sem casca, um golpe e você vira vitamina.</li>
                 <li>CASCA derruba bicho, faz o abacaxi escorregar e dá um pulo no ar.</li>

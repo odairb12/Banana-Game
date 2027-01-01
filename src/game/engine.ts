@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { markBooted } from '../debug';
 import { GameAudio } from './audio';
 import { Governor } from './quality';
+import type { Difficulty } from './difficulty';
 import type { ThemeName } from './music';
 import {
   makeHero, makePineapple, makeMonster, makeRobot, makeCoinBanana, makeCrate, makeSpring,
@@ -212,9 +213,16 @@ export class Engine {
     if (reload) this.load();
     this.audio.startMusic(this.theme());
     const course = this.session.sim.course;
-    this.say(`${course.name} · ${course.subtitle}`, 2.6);
+    this.say(this.session.sim.assist ? `${course.name} · No ar, toque PULAR de novo` : `${course.name} · ${course.subtitle}`, 2.6);
     this.hooks.onScreen('playing');
     this.pushHud();
+  }
+
+  /** Escolhida no menu: remonta a fase de fundo já com os monstros certos. */
+  setDifficulty(difficulty: Difficulty): void {
+    this.session.setDifficulty(difficulty);
+    this.session.start(1);
+    this.load();
   }
 
   interact(): void {

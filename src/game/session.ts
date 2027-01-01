@@ -4,6 +4,7 @@
 import { Sim } from './sim.ts';
 import type { Carry, SimEvent } from './sim.ts';
 import { buildCourse, buildMoonCourse, buildPantryCourse } from './courses.ts';
+import { applyDifficulty, readDifficulty, type Difficulty } from './difficulty.ts';
 
 export const LAST_LEVEL = 10;
 export type Hand = 'pedra' | 'papel' | 'tesoura';
@@ -36,6 +37,7 @@ export function readLessons(store: Store, level: number): number[] {
 
 export class Session {
   level = 1;
+  difficulty: Difficulty = 'normal';
   main!: Sim;
   side: Sim | null = null;
   robotUsed = { moon: false, rps: false };
@@ -58,8 +60,16 @@ export class Session {
     this.entryShield = shield;
     this.side = null;
     this.robotUsed = { moon: false, rps: false };
-    this.main = new Sim(buildCourse(this.level), { ...this.entry, learned: readLessons(this.store, this.level) });
+    this.difficulty = readDifficulty(this.store);
+    this.main = new Sim(applyDifficulty(buildCourse(this.level), this.difficulty),
+      { ...this.entry, learned: readLessons(this.store, this.level), assist: this.difficulty === 'facil' });
     if (shield) this.main.powers.set('shield', 999);
+  }
+
+  /** Vale a partir da próxima vez que a fase for montada. */
+  setDifficulty(difficulty: Difficulty): void {
+    this.store.setItem('banana-difficulty', difficulty);
+    this.difficulty = difficulty;
   }
 
   /** Recomeça a fase em que você está, mesmo de dentro de uma sala secreta ou da Lua. */
@@ -97,14 +107,14 @@ export class Session {
       return 'left';
     }
     this.main.usedDoor = true;
-    this.side = new Sim(buildPantryCourse(this.level), { layers: this.main.layers, bananas: this.main.bananas, score: this.main.score });
+    this.side = new Sim(buildPantryCourse(this.level), { layers: this.main.layers, bananas: this.main.bananas, score: this.main.score, assist: this.main.assist });
     return 'entered';
   }
 
   goMoon(): boolean {
     if (this.side || this.robotUsed.moon) return false;
     this.robotUsed.moon = true;
-    this.side = new Sim(buildMoonCourse(this.level), { layers: this.main.layers, bananas: this.main.bananas, score: this.main.score });
+    this.side = new Sim(buildMoonCourse(this.level), { layers: this.main.layers, bananas: this.main.bananas, score: this.main.score, assist: this.main.assist });
     return true;
   }
 
