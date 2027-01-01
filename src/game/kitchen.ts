@@ -34,7 +34,7 @@ export const PALETTES: Record<WorldKind, Palette> = {
 export interface Kitchen {
   group: THREE.Group;
   platforms: Map<Solid, THREE.Group>;
-  hot: Map<Solid, THREE.MeshStandardMaterial>;
+  hot: Map<Solid, THREE.MeshLambertMaterial>;
   belts: { tex: THREE.Texture; speed: number }[];
   spinners: THREE.Object3D[];
   clouds: THREE.Object3D[];
@@ -55,7 +55,7 @@ export function buildKitchen(course: Course): Kitchen {
   const pal = PALETTES[course.kind];
   const group = new THREE.Group();
   const platforms = new Map<Solid, THREE.Group>();
-  const hot = new Map<Solid, THREE.MeshStandardMaterial>();
+  const hot = new Map<Solid, THREE.MeshLambertMaterial>();
   const belts: Kitchen['belts'] = [];
   const spinners: THREE.Object3D[] = [];
   const clouds: THREE.Object3D[] = [];
@@ -63,11 +63,18 @@ export function buildKitchen(course: Course): Kitchen {
   const rand = rng(Math.abs(course.level) * 977 + 31);
   const L = course.length;
 
-  const mats = new Map<string, THREE.MeshStandardMaterial>();
-  const mat = (color: string, rough = 0.5, extra: THREE.MeshStandardMaterialParameters = {}): THREE.MeshStandardMaterial => {
+  // Cenário ocupa quase a tela toda: material fosco (Lambert) custa bem menos por
+  // ponto que o físico. `rough` e `metalness` ficam só nos modelos.
+  const mats = new Map<string, THREE.MeshLambertMaterial>();
+  const mat = (color: string, rough = 0.5, extra: THREE.MeshStandardMaterialParameters = {}): THREE.MeshLambertMaterial => {
     const key = `${color}|${rough}|${JSON.stringify(extra)}`;
     let m = mats.get(key);
-    if (!m) { m = new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: 0, ...extra }); mats.set(key, m); owned.push(m); }
+    if (!m) {
+      const { metalness: _metal, roughness: _rough, ...rest } = extra;
+      m = new THREE.MeshLambertMaterial({ color, ...(rest as THREE.MeshLambertMaterialParameters) });
+      mats.set(key, m);
+      owned.push(m);
+    }
     return m;
   };
   const geos = new Map<string, THREE.BufferGeometry>();
@@ -367,10 +374,10 @@ export function buildKitchen(course: Course): Kitchen {
       }
     } else {
       add(g, box(s.w, s.h - 0.3, 3.2, 0.2), mat(pal.front, 0.72), 0, -(s.h - 0.3) / 2 - 0.3, 0, false, true);
-      let topMat: THREE.MeshStandardMaterial = mat(pal.top, 0.4);
+      let topMat: THREE.MeshLambertMaterial = mat(pal.top, 0.4);
       if (s.ice) topMat = mat('#c8f1ff', 0.04, { metalness: 0.15, emissive: '#5cc8ee', emissiveIntensity: 0.18 });
       if (s.hot) {
-        topMat = new THREE.MeshStandardMaterial({ color: '#3b3f49', roughness: 0.3, metalness: 0.5, emissive: '#ff3b0f', emissiveIntensity: 0 });
+        topMat = new THREE.MeshLambertMaterial({ color: '#3b3f49', emissive: '#ff3b0f', emissiveIntensity: 0 });
         topMat.userData.live = true; // acende e apaga durante o jogo
         owned.push(topMat);
         hot.set(s, topMat);
@@ -378,7 +385,7 @@ export function buildKitchen(course: Course): Kitchen {
       if (s.belt) {
         const t = stripes('#3f4756', '#facc15');
         t.repeat.set((Math.sign(s.belt) * s.w) / 1.6, 2);
-        topMat = new THREE.MeshStandardMaterial({ map: t, roughness: 0.55 });
+        topMat = new THREE.MeshLambertMaterial({ map: t });
         owned.push(topMat);
         belts.push({ tex: t, speed: Math.abs(s.belt) / 1.6 });
       }

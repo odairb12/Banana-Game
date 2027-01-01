@@ -4,6 +4,8 @@
 import * as THREE from 'three';
 import { markBooted } from '../debug';
 import { GameAudio } from './audio';
+import { Governor } from './quality';
+import type { ThemeName } from './music';
 import {
   makeHero, makePineapple, makeMonster, makeRobot, makeCoinBanana, makeCrate, makeSpring,
   makeFlag, makeDoor, makeBlender, makeRocket, makePeel, makeTrapCrate,
@@ -127,14 +129,10 @@ export class Engine {
   private squash = 0;
   private squashVel = 0;
   private shake = 0;
-  private fpsTime = 0;
-  private fpsFrames = 0;
-  /** Começa nítido; `adapt` só corta se o aparelho engasgar de verdade. */
   private phone = window.matchMedia?.('(pointer: coarse)').matches ?? false;
-  private pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
-  private quality = 0;
-  private slow = 0;
-  private warmup = 3;
+  /** 1,5× já é nítido no celular e desenha quase metade dos pontos de 2×. */
+  private quality = new Governor(Math.min(window.devicePixelRatio || 1, this.phone ? 1.5 : 1.75));
+  private frameCount = 0;
   private calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
   private disposed = false;
 
@@ -143,8 +141,10 @@ export class Engine {
     this.hooks = hooks;
     // Sem antialias as bordas ficam em escadinha; no celular ele custa pouco.
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(this.pixelRatio);
+    this.renderer.setPixelRatio(this.quality.ratio);
     this.renderer.shadowMap.enabled = true;
+    // A sombra é redesenhada quadro sim, quadro não (ver `render`).
+    this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -205,7 +205,7 @@ export class Engine {
   resumeCheckpoint(): void { this.session.resume(); this.begin(false); }
   toMenu(): void {
     this.session.learn();
-    this.audio.stopMusic();
+    this.audio.startMusic('menu');
     this.session.start(1);
     this.load();
     this.hooks.onScreen('menu');
@@ -213,7 +213,7 @@ export class Engine {
   private begin(reload = true): void {
     this.clearInput();
     if (reload) this.load();
-    this.audio.startMusic(this.mood());
+    this.audio.startMusic(this.theme());
     const course = this.session.sim.course;
     this.say(`${course.name} · ${course.subtitle}`, 2.6);
     this.hooks.onScreen('playing');
@@ -270,9 +270,10 @@ export class Engine {
     this.touch = t;
   }
 
-  private mood() {
-    const c = this.session.sim.course;
-    return c.boss ? 'chefe' : c.kind === 'lua' || c.kind === 'lixeira' ? 'noite' : c.chaser || c.kind === 'frigideira' ? 'tarde' : 'dia';
+  /** Cada cozinha tem seu tema; perto do chefe a música vira. */
+  private theme(): ThemeName {
+    const { course, boss, player } = this.session.sim;
+    return boss?.alive && course.boss && player.x > course.boss.x - 20 ? 'chefe' : course.kind;
   }
 
   // ------------------------------------------------------------------ entrada
@@ -352,7 +353,8 @@ export class Engine {
   }
 
   private load(): void {
-    this.warmup = 3; // os primeiros quadros de uma fase engasgam sempre
+    this.quality.reset();
+    this.renderer.shadowMap.needsUpdate = true;
     this.clearView();
     const sim = this.session.sim;
     const course = sim.course;
@@ -504,12 +506,17 @@ export class Engine {
   private loop = (now: number) => {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.loop);
+    // Tela de 120 Hz ou mais: desenha um sim, um não, para o aparelho não esquentar.
+    if (now - this.last < 10) return;
     const raw = (now - this.last) / 1000;
     const dt = Math.min(raw, 0.05);
     this.last = now;
     this.adapt(raw);
     const screen = this.hooks.getScreen();
+    this.audio.setDuck(screen === 'paused' || screen === 'robot' || screen === 'rps');
     if (screen === 'playing') {
+      const { stage, ripeness } = this.session.sim;
+      this.audio.follow(this.theme(), stage + (ripeness > 0.85 ? 1 : 0));
       this.readPad();
       this.time += dt;
       this.accumulator += dt;
@@ -533,36 +540,12 @@ export class Engine {
     markBooted();
   };
 
-  /**
-   * Corta qualidade em degraus só quando o jogo fica mesmo lento: abaixo de 26
-   * quadros por segundo em duas medidas seguidas. Carregar fase e economia de
-   * bateria (30 por segundo) não contam, e a imagem nunca desce de 1,25x.
-   */
+  /** Ajusta resolução e sombras ao ritmo do aparelho (regras em `quality.ts`). */
   private adapt(raw: number): void {
-    if (raw > 0.25 || document.hidden || this.hooks.getScreen() !== 'playing') {
-      this.fpsTime = 0;
-      this.fpsFrames = 0;
-      return;
-    }
-    if (this.warmup > 0) { this.warmup -= raw; return; }
-    this.fpsTime += raw;
-    this.fpsFrames += 1;
-    if (this.fpsTime < 2) return;
-    const fps = this.fpsFrames / this.fpsTime;
-    this.fpsTime = 0;
-    this.fpsFrames = 0;
-    this.slow = fps < 26 ? this.slow + 1 : 0;
-    if (this.slow < 2 || this.quality >= 3) return;
-    this.slow = 0;
-    this.quality += 1;
-    if (this.quality === 1) {
-      this.pixelRatio = Math.min(this.pixelRatio, 1.5);
-    } else if (this.quality === 2) {
-      this.pixelRatio = Math.min(this.pixelRatio, 1.25);
-    } else {
-      this.sun.castShadow = false;
-    }
-    this.renderer.setPixelRatio(this.pixelRatio);
+    if (document.hidden || this.hooks.getScreen() !== 'playing') { this.quality.reset(0.5); return; }
+    if (!this.quality.frame(raw)) return;
+    this.sun.castShadow = this.quality.shadows;
+    this.renderer.setPixelRatio(this.quality.ratio);
     this.resize();
   }
 
@@ -795,6 +778,8 @@ export class Engine {
     this.sun.target.position.set(focusX, focusY, -1);
     this.fill.position.set(focusX - 6, focusY + 3, 11);
     this.fill.target.position.set(focusX, focusY, 0);
+    this.frameCount += 1;
+    if (this.frameCount % 2 === 0) this.renderer.shadowMap.needsUpdate = true;
     this.renderer.render(this.scene, this.camera);
   }
 
