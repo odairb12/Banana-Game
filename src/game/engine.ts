@@ -10,6 +10,7 @@ import {
   type HeroRig, type MonsterRig,
 } from './characters';
 import { buildKitchen, type Kitchen } from './kitchen';
+import { compact } from './optimize';
 import { POWERS, STAGE_NAMES, groundAt, hotPhase, type Enemy, type PowerId, type Sim, type SimEvent } from './sim';
 import { Session, type Hand } from './session';
 
@@ -46,7 +47,7 @@ interface View {
   root: THREE.Group;
   kitchen: Kitchen;
   enemies: { rig: MonsterRig; pips: THREE.Mesh[]; scale: number; enemy: Enemy }[];
-  coins: THREE.Group[];
+  coins: { mesh: THREE.InstancedMesh; local: THREE.Matrix4 }[];
   crates: THREE.Group[];
   springs: THREE.Group[];
   pickups: THREE.Group[];
@@ -59,6 +60,21 @@ interface View {
   checkpoint: THREE.Group | null;
   barrier: THREE.Mesh | null;
 }
+
+// Modelos iguais (moedas, bichos, caixas) reaproveitam a mesma geometria juntada.
+const modelCache = new Map<string, THREE.BufferGeometry>();
+const modelPaint = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0 });
+const pipGeometry = new THREE.SphereGeometry(0.11, 8, 6);
+const pipMaterial = new THREE.MeshBasicMaterial({ color: '#ef4444' });
+
+/** Liga as sombras e junta as peças paradas do modelo. */
+function prepare<T extends THREE.Object3D>(model: T, keep: THREE.Object3D[] = []): T {
+  polish(model);
+  compact(model, { paint: modelPaint, cache: modelCache, keep: new Set(keep) });
+  return model;
+}
+
+const prepareMonster = (rig: MonsterRig) => prepare(rig.group, [rig.body, rig.head, ...rig.limbs, ...rig.wings]);
 
 /** Sombra + curvas em todo o prop (os translúcidos não projetam sombra). */
 function polish(root: THREE.Object3D, cast = true): void {
@@ -91,6 +107,12 @@ export class Engine {
   private jumpQueued = false;
   private peelQueued = false;
   private padPrev = { jump: false, peel: false };
+  private pad = { move: 0, jump: false };
+  private hudKey = '';
+  private heroLayers = -1;
+  private heroColor = '';
+  private tmpColor = new THREE.Color();
+  private tmpMatrix = new THREE.Matrix4();
   private moveHeld = 0;
   private raf = 0;
   private last = performance.now();
@@ -107,18 +129,21 @@ export class Engine {
   private shake = 0;
   private fpsTime = 0;
   private fpsFrames = 0;
-  private pixelRatio = Math.min(window.devicePixelRatio || 1, 1.75);
-  private shadowSize = 2048;
+  /** Celular começa mais leve; se ainda assim engasgar, `adapt` corta mais. */
+  private phone = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  private pixelRatio = Math.min(window.devicePixelRatio || 1, this.phone ? 1.35 : 1.75);
+  private quality = 0;
   private calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
   private disposed = false;
 
   constructor(mount: HTMLDivElement, hooks: EngineHooks) {
     this.mount = mount;
     this.hooks = hooks;
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    // Em tela densa o serrilhado quase não aparece e o antialias custa caro.
+    this.renderer = new THREE.WebGLRenderer({ antialias: (window.devicePixelRatio || 1) < 2, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
@@ -126,9 +151,9 @@ export class Engine {
 
     this.scene.background = new THREE.Color('#8fd8ff');
     this.scene.fog = new THREE.Fog('#8fd8ff', 30, 80);
-    if ((navigator.hardwareConcurrency || 4) <= 4) this.shadowSize = 1024;
+    const shadowSize = this.phone || (navigator.hardwareConcurrency || 4) <= 4 ? 1024 : 2048;
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(this.shadowSize, this.shadowSize);
+    this.sun.shadow.mapSize.set(shadowSize, shadowSize);
     const cam = this.sun.shadow.camera;
     cam.left = -15; cam.right = 15; cam.top = 14; cam.bottom = -10; cam.near = 1; cam.far = 52;
     cam.updateProjectionMatrix();
@@ -229,9 +254,12 @@ export class Engine {
 
   refreshSkin(): void {
     if (this.hero) this.scene.remove(this.hero.group);
-    this.hero = makeHero(this.hooks.accent());
-    polish(this.hero.group);
-    this.scene.add(this.hero.group);
+    const hero = makeHero(this.hooks.accent());
+    this.hero = hero;
+    prepare(hero.group, [hero.body, hero.armL, hero.armR, hero.legL, hero.legR, hero.eyes]);
+    this.heroLayers = -1;
+    this.heroColor = '';
+    this.scene.add(hero.group);
   }
 
   setTouch(t: { move: number; jump: boolean; peel: boolean }): void {
@@ -278,24 +306,12 @@ export class Engine {
     let move = this.touch.move;
     if (this.keys.has('a') || this.keys.has('arrowleft')) move = -1;
     if (this.keys.has('d') || this.keys.has('arrowright')) move = 1;
-    const pad = navigator.getGamepads?.()[0];
-    let padJump = false, padPeel = false;
-    if (pad) {
-      const ax = pad.axes[0] ?? 0;
-      if (Math.abs(ax) > 0.35) move = Math.sign(ax);
-      if (pad.buttons[14]?.pressed) move = -1;
-      if (pad.buttons[15]?.pressed) move = 1;
-      padJump = !!pad.buttons[0]?.pressed;
-      padPeel = !!pad.buttons[2]?.pressed || !!pad.buttons[7]?.pressed;
-      if (padJump && !this.padPrev.jump) this.jumpQueued = true;
-      if (padPeel && !this.padPrev.peel) this.peelQueued = true;
-      this.padPrev = { jump: padJump, peel: padPeel };
-    }
+    if (this.pad.move) move = this.pad.move;
     this.moveHeld = move !== 0 ? this.moveHeld + STEP : 0;
     const input = {
       move,
       jumpPressed: this.jumpQueued,
-      jumpHeld: this.touch.jump || this.keys.has(' ') || this.keys.has('arrowup') || this.keys.has('w') || padJump,
+      jumpHeld: this.touch.jump || this.keys.has(' ') || this.keys.has('arrowup') || this.keys.has('w') || this.pad.jump,
       run: this.keys.has('shift') || this.moveHeld > 0.35,
       peelPressed: this.peelQueued,
     };
@@ -304,12 +320,32 @@ export class Engine {
     return input;
   }
 
+  private readPad(): void {
+    const pad = navigator.getGamepads?.()[0];
+    if (!pad) { this.pad = { move: 0, jump: false }; return; }
+    const ax = pad.axes[0] ?? 0;
+    let move = Math.abs(ax) > 0.35 ? Math.sign(ax) : 0;
+    if (pad.buttons[14]?.pressed) move = -1;
+    if (pad.buttons[15]?.pressed) move = 1;
+    const jump = !!pad.buttons[0]?.pressed;
+    const peel = !!pad.buttons[2]?.pressed || !!pad.buttons[7]?.pressed;
+    if (jump && !this.padPrev.jump) this.jumpQueued = true;
+    if (peel && !this.padPrev.peel) this.peelQueued = true;
+    this.padPrev = { jump, peel };
+    this.pad = { move, jump };
+  }
+
   // ------------------------------------------------------------------- cena
   private clearView(): void {
     const v = this.view;
     if (!v) return;
     this.scene.remove(v.root);
     v.kitchen.dispose();
+    for (const part of v.coins) part.mesh.dispose();
+    if (v.barrier) {
+      v.barrier.geometry.dispose();
+      (v.barrier.material as THREE.Material).dispose();
+    }
     this.view = null;
   }
 
@@ -321,7 +357,7 @@ export class Engine {
     const kitchen = buildKitchen(course);
     root.add(kitchen.group);
     const put = <T extends THREE.Object3D>(o: T, x: number, y: number, z = 0): T => {
-      polish(o);
+      prepare(o);
       o.position.set(x, y, z);
       root.add(o);
       return o;
@@ -329,24 +365,30 @@ export class Engine {
     const enemies = sim.enemies.map((enemy) => {
       const scale = enemy.boss ? course.boss!.scale : 0.92;
       const rig = makeMonster(enemy.boss ? enemy.kind : enemy.kind % 12, scale);
-      put(rig.group, enemy.x, enemy.y);
+      prepareMonster(rig);
+      rig.group.position.set(enemy.x, enemy.y, 0);
+      root.add(rig.group);
       const pips: THREE.Mesh[] = [];
       if (enemy.maxHp > 1) {
-        const geo = new THREE.SphereGeometry(0.11, 12, 10);
         for (let i = 0; i < enemy.maxHp; i++) {
-          const pip = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: '#ef4444' }));
+          const pip = new THREE.Mesh(pipGeometry, pipMaterial);
           root.add(pip);
           pips.push(pip);
         }
       }
       return { rig, pips, scale, enemy };
     });
-    const coins = sim.coins.map((c) => {
-      const m = makeCoinBanana();
-      put(m, c.x, c.y);
-      m.traverse((o) => { o.castShadow = false; });
-      m.visible = !c.taken;
-      return m;
+    // Todas as bananas da fase numa chamada de desenho por parte.
+    const model = prepare(makeCoinBanana());
+    model.updateMatrixWorld(true);
+    const coins: View['coins'] = [];
+    model.traverse((o) => {
+      if (!(o instanceof THREE.Mesh) || !sim.coins.length) return;
+      const mesh = new THREE.InstancedMesh(o.geometry, o.material, sim.coins.length);
+      mesh.frustumCulled = false;
+      mesh.count = 0;
+      root.add(mesh);
+      coins.push({ mesh, local: o.matrixWorld.clone() });
     });
     const crates = sim.crates.map((c) => {
       const m = put(makeCrate(c.gift), c.x, c.y);
@@ -459,11 +501,13 @@ export class Engine {
   private loop = (now: number) => {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.loop);
-    const dt = Math.min((now - this.last) / 1000, 0.05);
+    const raw = (now - this.last) / 1000;
+    const dt = Math.min(raw, 0.05);
     this.last = now;
-    this.adapt(dt);
+    this.adapt(raw);
     const screen = this.hooks.getScreen();
     if (screen === 'playing') {
+      this.readPad();
       this.time += dt;
       this.accumulator += dt;
       let guard = 0;
@@ -486,24 +530,26 @@ export class Engine {
     markBooted();
   };
 
-  private adapt(dt: number): void {
-    this.fpsTime += dt;
+  /** Mede os quadros por segundo e corta qualidade em degraus enquanto engasgar. */
+  private adapt(raw: number): void {
+    if (raw > 0.25 || document.hidden) { this.fpsTime = 0; this.fpsFrames = 0; return; } // aba voltando
+    this.fpsTime += raw;
     this.fpsFrames += 1;
-    if (this.fpsTime < 2.5) return;
+    if (this.fpsTime < 1.5) return;
     const fps = this.fpsFrames / this.fpsTime;
     this.fpsTime = 0;
     this.fpsFrames = 0;
-    if (fps >= 45) return;
-    if (this.shadowSize > 1024) {
-      this.shadowSize = 1024;
-      this.sun.shadow.mapSize.set(1024, 1024);
-      this.sun.shadow.map?.dispose();
-      this.sun.shadow.map = null;
-    } else if (this.pixelRatio > 1) {
-      this.pixelRatio = Math.max(1, this.pixelRatio - 0.35);
-      this.renderer.setPixelRatio(this.pixelRatio);
-      this.resize();
+    if (fps >= 48 || this.quality >= 3) return;
+    this.quality += 1;
+    if (this.quality === 1) {
+      this.pixelRatio = Math.min(this.pixelRatio, 1);
+    } else if (this.quality === 2) {
+      this.sun.castShadow = false;
+    } else {
+      this.pixelRatio = 0.75;
     }
+    this.renderer.setPixelRatio(this.pixelRatio);
+    this.resize();
   }
 
   private animate(dt: number): void {
@@ -534,12 +580,20 @@ export class Engine {
     hero.body.rotation.z = clamp(-speed * 0.025, -0.2, 0);
     hero.eyes.scale.y = t % 3.4 > 3.28 ? 0.12 : 1;
     hero.group.visible = sim.invuln <= 0 || Math.floor(t * 14) % 2 === 0;
-    hero.setPeel(sim.layers);
+    if (sim.layers !== this.heroLayers) {
+      this.heroLayers = sim.layers;
+      hero.setPeel(sim.layers);
+      this.heroColor = '';
+    }
     const u = sim.ripeness * 3;
     const i = Math.min(2, Math.floor(u));
-    const color = RIPE_COLORS[i].clone().lerp(RIPE_COLORS[i + 1], u - i);
+    const color = this.tmpColor.copy(RIPE_COLORS[i]).lerp(RIPE_COLORS[i + 1], u - i);
     if (sim.powers.has('star')) color.set('#fff3a0');
-    hero.setRipe(`#${color.getHexString()}`, sim.stage === 2);
+    const paint = `#${color.getHexString()}`;
+    if (paint !== this.heroColor) {
+      this.heroColor = paint;
+      hero.setRipe(paint, sim.stage === 2);
+    }
     if (sim.powers.has('star') && dt > 0 && Math.random() < 0.5) this.burst(p.x, p.y + 0.8, '#fde047', 1, 1.5);
 
     // bichos
@@ -561,13 +615,18 @@ export class Engine {
     }
 
     // coisas do cenário
-    sim.coins.forEach((c, n) => {
-      const m = v.coins[n];
-      m.visible = !c.taken && Math.abs(c.x - p.x) < 28;
-      if (!m.visible) return;
-      m.position.set(c.x, c.y + Math.sin(t * 2.6 + c.x) * 0.09, 0);
-      m.rotation.y = t * 3.2 + c.x;
-    });
+    let shown = 0;
+    for (const c of sim.coins) {
+      if (c.taken || Math.abs(c.x - p.x) > 20) continue;
+      const place = this.tmpMatrix.makeRotationY(t * 3.2 + c.x);
+      place.setPosition(c.x, c.y + Math.sin(t * 2.6 + c.x) * 0.09, 0);
+      for (const part of v.coins) part.mesh.setMatrixAt(shown, place.clone().multiply(part.local));
+      shown += 1;
+    }
+    for (const part of v.coins) {
+      part.mesh.count = shown;
+      part.mesh.instanceMatrix.needsUpdate = true;
+    }
     sim.crates.forEach((c, n) => {
       const m = v.crates[n];
       m.visible = !c.opened;
@@ -589,8 +648,7 @@ export class Engine {
       live.add(trap);
       let m = v.traps.get(trap);
       if (!m) {
-        m = makeTrapCrate();
-        polish(m);
+        m = prepare(makeTrapCrate());
         v.root.add(m);
         v.traps.set(trap, m);
       }
@@ -602,8 +660,7 @@ export class Engine {
       flying.add(peel);
       let m = v.peels.get(peel);
       if (!m) {
-        m = makePeel();
-        polish(m);
+        m = prepare(makePeel());
         v.root.add(m);
         v.peels.set(peel, m);
       }
@@ -656,7 +713,7 @@ export class Engine {
     if (k.water && sim.course.water) k.water.position.y = (sim.waterY ?? sim.course.water.from) - 7 + Math.sin(t * 2.4) * 0.05;
 
     // faíscas
-    const m4 = new THREE.Matrix4();
+    const m4 = this.tmpMatrix;
     let n = 0;
     this.sparks = this.sparks.filter((s) => s.life > 0);
     for (const s of this.sparks) {
@@ -712,7 +769,7 @@ export class Engine {
     // o céu vai virando fim de tarde conforme a banana amadurece
     const pal = v.kitchen.palette;
     const sky = this.scene.background as THREE.Color;
-    sky.set(pal.sky).lerp(new THREE.Color(pal.dusk), menu ? 0 : Math.max(0, sim.ripeness - 0.35) / 0.65);
+    sky.set(pal.sky).lerp(this.tmpColor.set(pal.dusk), menu ? 0 : Math.max(0, sim.ripeness - 0.35) / 0.65);
     const fog = this.scene.fog as THREE.Fog;
     fog.color.copy(sky);
     fog.near = dist + 10;
@@ -732,7 +789,7 @@ export class Engine {
     const p = sim.player;
     const course = sim.course;
     const boss = sim.boss?.alive && Math.abs(p.x - sim.boss.x) < 16 ? sim.boss : null;
-    this.hooks.onHud({
+    const hud: Hud = {
       level: this.session.level,
       name: course.name,
       message: this.time < this.messageUntil ? this.message : '',
@@ -741,15 +798,20 @@ export class Engine {
       bananas: sim.bananas,
       score: sim.score,
       stage: STAGE_NAMES[sim.stage],
-      ripeness: sim.ripeness,
-      progress: clamp(p.x / Math.max(1, course.goal.x), 0, 1),
+      ripeness: Math.round(sim.ripeness * 100) / 100,
+      progress: Math.round(clamp(p.x / Math.max(1, course.goal.x), 0, 1) * 100) / 100,
       stars: sim.stars(),
       bossHp: boss?.hp ?? 0,
       bossMax: boss?.maxHp ?? 0,
-      powers: [...sim.powers].map(([id, left]) => ({ id, icon: POWERS[id].icon, left })),
+      powers: [...sim.powers].map(([id, left]) => ({ id, icon: POWERS[id].icon, left: Math.ceil(left) })),
       nearDoor: sim.nearDoor() && !(this.session.side && course.level === 0),
       nearRobot: sim.nearRobot() && !this.session.side,
       side: !!this.session.side,
-    });
+    };
+    // Redesenhar a tela do React sem mudança só gasta quadro.
+    const key = JSON.stringify(hud);
+    if (key === this.hudKey) return;
+    this.hudKey = key;
+    this.hooks.onHud(hud);
   }
 }

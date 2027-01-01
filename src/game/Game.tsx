@@ -119,7 +119,8 @@ export default function Game() {
     );
   }
 
-  const progress = readProgress(window.localStorage);
+  // Ler o progresso só no menu: durante o jogo a tela se redesenha várias vezes por segundo.
+  const progress = screen === 'menu' ? readProgress(window.localStorage) : null;
   const robot = engine()?.robotState();
 
   const pad = (action: TouchAction, label: string, name: string, cls: string) => (
@@ -221,7 +222,7 @@ export default function Game() {
         </div>
       )}
 
-      {screen === 'menu' && (
+      {progress && (
         <div className="absolute inset-0 overflow-y-auto bg-emerald-950/45" style={{ touchAction: 'pan-y' }}>
           <div className="mx-auto flex min-h-full max-w-4xl flex-col items-center justify-center gap-4 px-4 py-14 landscape:grid landscape:grid-cols-2 landscape:content-center landscape:gap-6 landscape:py-3">
             <div className="flex flex-col items-center text-center">

@@ -51,15 +51,18 @@ function cached<T extends THREE.BufferGeometry>(key: string, make: () => T): T {
 }
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
 
-// Segmentos altos = curvas redondas/perfeitas; o cache paga o custo uma vez.
-const sphere = (r: number, w = 28, h = 22) =>
-  cached(`s|${r3(r)}|${w}|${h}`, () => new THREE.SphereGeometry(r, w, h));
+// Poucos segmentos: na tela do celular a diferença não aparece, o travamento sim.
+const sphere = (r: number, w = 28, h = 22) => {
+  const ws = Math.min(w, r < 0.06 ? 8 : r < 0.2 ? 12 : 18);
+  const hs = Math.min(h, r < 0.06 ? 6 : r < 0.2 ? 9 : 13);
+  return cached(`s|${r3(r)}|${ws}|${hs}`, () => new THREE.SphereGeometry(r, ws, hs));
+};
 const capsule = (r: number, len: number) =>
-  cached(`c|${r3(r)}|${r3(len)}`, () => new THREE.CapsuleGeometry(r, len, 8, 18));
+  cached(`c|${r3(r)}|${r3(len)}`, () => new THREE.CapsuleGeometry(r, len, 3, 10));
 const cylinder = (rt: number, rb: number, h: number, seg = 24) =>
-  cached(`y|${r3(rt)}|${r3(rb)}|${r3(h)}|${seg}`, () => new THREE.CylinderGeometry(rt, rb, h, seg));
+  cached(`y|${r3(rt)}|${r3(rb)}|${r3(h)}|${seg}`, () => new THREE.CylinderGeometry(rt, rb, h, Math.min(seg, 16)));
 const torus = (r: number, tube: number, arc = Math.PI * 2) =>
-  cached(`t|${r3(r)}|${r3(tube)}|${r3(arc)}`, () => new THREE.TorusGeometry(r, tube, 14, 36, arc));
+  cached(`t|${r3(r)}|${r3(tube)}|${r3(arc)}`, () => new THREE.TorusGeometry(r, tube, 6, 18, arc));
 
 /** Caixa de cantos redondos (extrude com bevel) — substitui o box cru. */
 function roundedBox(w: number, h: number, d: number, radius = 0.08): THREE.BufferGeometry {
@@ -77,7 +80,7 @@ function roundedBox(w: number, h: number, d: number, radius = 0.08): THREE.Buffe
     const depth = Math.max(0.01, d - bev * 2);
     const geo = new THREE.ExtrudeGeometry(s, {
       depth, bevelEnabled: true, bevelThickness: bev, bevelSize: bev * 0.92,
-      bevelSegments: 4, curveSegments: 10,
+      bevelSegments: 1, curveSegments: 3,
     });
     geo.translate(0, 0, -depth / 2);
     return geo;
@@ -85,7 +88,8 @@ function roundedBox(w: number, h: number, d: number, radius = 0.08): THREE.Buffe
 }
 
 /** Perfil girado (lathe) — bases, discos e tampas com borda suave. */
-function lathe(points: ReadonlyArray<readonly [number, number]>, seg = 32): THREE.BufferGeometry {
+function lathe(points: ReadonlyArray<readonly [number, number]>, segments = 32): THREE.BufferGeometry {
+  const seg = Math.min(segments, 18);
   const key = `l|${seg}|${points.map((p) => `${r3(p[0])},${r3(p[1])}`).join(';')}`;
   return cached(key, () => new THREE.LatheGeometry(
     points.map((p) => new THREE.Vector2(Math.max(0.001, p[0]), p[1])), seg,
@@ -94,7 +98,10 @@ function lathe(points: ReadonlyArray<readonly [number, number]>, seg = 32): THRE
 
 /** Tubo ao longo de uma curva — sulcos da casca, rabo, mola em hélice. */
 function tube(points: THREE.Vector3[], radius: number, seg = 28, radial = 10): THREE.BufferGeometry {
-  return new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), seg, radius, radial, false);
+  const key = `u|${r3(radius)}|${seg}|${radial}|${points.map((p) => `${r3(p.x)},${r3(p.y)},${r3(p.z)}`).join(';')}`;
+  return cached(key, () => new THREE.TubeGeometry(
+    new THREE.CatmullRomCurve3(points), Math.min(seg, Math.ceil(seg / 2)), radius, Math.min(radial, 5), false,
+  ));
 }
 
 function mesh(geo: THREE.BufferGeometry, material: THREE.Material, x = 0, y = 0, z = 0): THREE.Mesh {
@@ -167,7 +174,7 @@ export function bananaBodyGeometry(scale = 1): THREE.BufferGeometry {
     s.bezierCurveTo(0.02, 0.8, -0.2, 0.76, -0.34, 0.62);
     const geo = new THREE.ExtrudeGeometry(s, {
       depth: 0.4, bevelEnabled: true, bevelThickness: 0.11, bevelSize: 0.09,
-      bevelSegments: 6, curveSegments: 40,
+      bevelSegments: 2, curveSegments: 8,
     });
     geo.translate(0, 0, -0.2);
     geo.scale(scale, scale, scale);
@@ -209,7 +216,7 @@ const SPINE = new THREE.QuadraticBezierCurve3(
 /** Crescente em volta da espinha. `upTo` corta a casca (com borda rasgada). */
 function crescent(upTo: number, fat: number): THREE.BufferGeometry {
   return cached(`cr|${r3(upTo)}|${r3(fat)}`, () => {
-    const rings = 36, seg = 26;
+    const rings = 20, seg = 16;
     const pos: number[] = [], idx: number[] = [];
     for (let i = 0; i <= rings; i++) {
       const u = (i / rings) * upTo;
@@ -255,9 +262,11 @@ export function makeHero(accent = '#ef4444'): HeroRig {
 
   // Materiais exclusivos do herói: a cor muda com o amadurecimento.
   const skin = new THREE.MeshStandardMaterial({ color: '#b6e23a', roughness: 0.38, side: THREE.DoubleSide });
+  skin.userData.live = true; // muda de cor conforme amadurece
   body.add(shadowed(mesh(crescent(1, 0.86), mat('#fff0b8', 0.6))));
   const coatGeo = [crescent(1, 1), crescent(0.32, 1), crescent(0.58, 1), crescent(1, 1)];
   const coat = shadowed(mesh(coatGeo[3], skin));
+  coat.userData.keep = true; // troca de forma quando perde casca
   body.add(coat);
 
   const stem = mesh(capsule(0.065, 0.16), mat('#5f8a1e', 0.65), -0.2, 1.0, 0);
@@ -280,6 +289,7 @@ export function makeHero(accent = '#ef4444'): HeroRig {
     flap.scale.set(1.2, 1, 0.34);
     pivot.add(flap);
     pivot.userData.side = side;
+    pivot.userData.keep = true;
     body.add(pivot);
     return pivot;
   });
@@ -335,6 +345,7 @@ export function makeHero(accent = '#ef4444'): HeroRig {
   for (const [x, y, r] of [[0.28, -0.08, 0.045], [0.16, -0.3, 0.035], [0.38, 0.12, 0.03], [0.04, 0.66, 0.035]]) {
     freckles.add(blob(r, mat('#7c4a0a', 0.8), x, y, 0.33, 1, 1.2, 0.35));
   }
+  freckles.userData.keep = true;
   freckles.visible = false;
   body.add(freckles);
 
@@ -820,7 +831,7 @@ export function makeFlag(accent: string): THREE.Group {
   flagShape.closePath();
   const flagGeo = cached('flagGeo', () => new THREE.ExtrudeGeometry(flagShape, {
     depth: 0.045, bevelEnabled: true, bevelThickness: 0.02, bevelSize: 0.018,
-    bevelSegments: 3, curveSegments: 24,
+    bevelSegments: 1, curveSegments: 8,
   }));
   const flag = shadowed(mesh(flagGeo, new THREE.MeshStandardMaterial({
     color: accent, roughness: 0.58, metalness: 0, envMapIntensity: 0.5, side: THREE.DoubleSide,
