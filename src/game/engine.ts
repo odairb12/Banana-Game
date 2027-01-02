@@ -585,6 +585,7 @@ export class Engine {
       let guard = 0;
       while (this.accumulator >= STEP && guard++ < 8 && this.hooks.getScreen() === 'playing') {
         const sim = this.session.sim;
+        sim.chaseGap = this.camera.aspect < 1 ? 7 : 10; // em pé cabe menos pista à frente
         this.react(this.session.step(STEP, this.input()));
         this.accumulator -= STEP;
         if (this.session.sim !== sim) break;

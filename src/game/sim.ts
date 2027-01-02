@@ -137,6 +137,8 @@ export class Sim {
   traps: Trap[] = [];
   peels: Peel[] = [];
   pine: Pineapple | null = null;
+  /** Até onde o abacaxi foge. Quem desenha ajusta para a beira da tela. */
+  chaseGap = 8;
   chaserX: number | null = null;
   waterY: number | null = null;
   checkpointTaken = false;
@@ -939,8 +941,9 @@ export class Sim {
       pine.slide -= dt;
       pine.x = Math.min(c.goal.x, pine.x + 9 * dt);
     } else if (!c.boss && pine.stun <= 0 && pine.x < c.goal.x) {
-      // Foge para a beira da tela: mais rápido que a banana até 8 de distância.
-      const speed = d < 8 ? 9 : d < 11 ? 5.2 : d < 14 ? 2.2 : 0;
+      // Mais rápido que a banana correndo até a distância de fuga; o turbo alcança.
+      const gap = this.chaseGap;
+      const speed = d < gap ? 8.6 : d < gap + 3 ? 5.2 : d < gap + 6 ? 2.2 : 0;
       pine.x = Math.min(c.goal.x, pine.x + speed * dt);
     }
     let ground = groundAt(c, pine.x);
@@ -951,7 +954,7 @@ export class Sim {
     }
     pine.y += (ground - pine.y) * Math.min(1, dt * 9);
 
-    if (c.throws && !pine.partner && pine.stun <= 0 && pine.x < c.goal.x && d > 9 && d < 13) { // só quando a banana fica para trás
+    if (c.throws && !pine.partner && pine.stun <= 0 && pine.x < c.goal.x && d > this.chaseGap + 1 && d < this.chaseGap + 5) { // só quando a banana fica para trás
       pine.throwIn -= dt;
       if (pine.throwIn <= 0) {
         const x = pine.x - 1.2;

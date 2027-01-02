@@ -161,8 +161,9 @@ test('a casca que você joga continua derrubando o abacaxi', () => {
 });
 
 /** A banana vai no ritmo dado e só o abacaxi se mexe: devolve a distância entre os dois. */
-const chase = (speed, seconds) => {
+const chase = (speed, seconds, chaseGap = 8) => {
   const sim = new Sim(buildCourse(1));
+  sim.chaseGap = chaseGap;
   let x = sim.player.x;
   for (let i = 0; i < seconds / DT && sim.status === 'playing'; i++) {
     x += speed * DT;
@@ -181,4 +182,12 @@ test('o abacaxi foge na frente: andando ou correndo, a banana não cola nele', (
 
 test('com o turbo da pimenta a banana alcança o abacaxi', () => {
   assert.ok(chase(7.4 * 1.45, 8).gap < 1);
+});
+
+test('a distância de fuga acompanha a tela, e o turbo alcança nas duas', () => {
+  for (const chaseGap of [7, 10]) {
+    const { gap } = chase(7.4, 9, chaseGap);
+    assert.ok(Math.abs(gap - chaseGap) < 0.5, `ficou a ${gap.toFixed(1)}, esperava ${chaseGap}`);
+    assert.ok(chase(7.4 * 1.45, 5, chaseGap).gap < 1, `turbo não alcança a ${chaseGap}`);
+  }
 });
