@@ -939,7 +939,8 @@ export class Sim {
       pine.slide -= dt;
       pine.x = Math.min(c.goal.x, pine.x + 9 * dt);
     } else if (!c.boss && pine.stun <= 0 && pine.x < c.goal.x) {
-      const speed = d < 5 ? 8.2 : d < 9 ? 5.2 : d < 14 ? 2.2 : 0;
+      // Foge para a beira da tela: mais rápido que a banana até 8 de distância.
+      const speed = d < 8 ? 9 : d < 11 ? 5.2 : d < 14 ? 2.2 : 0;
       pine.x = Math.min(c.goal.x, pine.x + speed * dt);
     }
     let ground = groundAt(c, pine.x);
@@ -950,7 +951,7 @@ export class Sim {
     }
     pine.y += (ground - pine.y) * Math.min(1, dt * 9);
 
-    if (c.throws && !pine.partner && pine.stun <= 0 && pine.x < c.goal.x && d > 4 && d < 13) {
+    if (c.throws && !pine.partner && pine.stun <= 0 && pine.x < c.goal.x && d > 9 && d < 13) { // só quando a banana fica para trás
       pine.throwIn -= dt;
       if (pine.throwIn <= 0) {
         const x = pine.x - 1.2;

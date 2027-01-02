@@ -159,3 +159,26 @@ test('a casca que você joga continua derrubando o abacaxi', () => {
   run(sim, 0.1);
   assert.ok(sim.pine.stun > 2);
 });
+
+/** A banana vai no ritmo dado e só o abacaxi se mexe: devolve a distância entre os dois. */
+const chase = (speed, seconds) => {
+  const sim = new Sim(buildCourse(1));
+  let x = sim.player.x;
+  for (let i = 0; i < seconds / DT && sim.status === 'playing'; i++) {
+    x += speed * DT;
+    Object.assign(sim.player, { x, y: -50, grounded: false });
+    sim.stepPineapple(DT);
+  }
+  return { sim, gap: sim.pine.x - x };
+};
+
+test('o abacaxi foge na frente: andando ou correndo, a banana não cola nele', () => {
+  for (const speed of [5.4, 7.4]) {
+    const { gap } = chase(speed, 9);
+    assert.ok(gap > 7.5 && gap < 9, `a ${speed}: ficou a ${gap.toFixed(1)}`);
+  }
+});
+
+test('com o turbo da pimenta a banana alcança o abacaxi', () => {
+  assert.ok(chase(7.4 * 1.45, 8).gap < 1);
+});
